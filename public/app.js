@@ -2256,7 +2256,7 @@
         utterance.onend = () => resolve();
         utterance.onerror = () => resolve();
         window.speechSynthesis.speak(utterance);
-        window.setTimeout(resolve, 6000);
+        window.setTimeout(resolve, Math.min(15000, 2000 + text.length * 60));
       } catch {
         resolve();
       }
