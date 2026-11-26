@@ -227,7 +227,6 @@
     lastError: '',
   };
 
-  /* Utilities -------------------------------------------------------------- */
 
   function uuid() {
     if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
@@ -325,7 +324,6 @@
     if (signal && signal.aborted) throw new AppError('Call cancelled.', 'aborted');
   }
 
-  /* API -------------------------------------------------------------------- */
 
   async function apiFetch(path, options = {}) {
     try {
@@ -388,7 +386,6 @@
     return readApiJson(response);
   }
 
-  /* UI helpers ------------------------------------------------------------- */
 
   function showError(message) {
     const text = typeof message === 'string' && message.trim() ? message.trim() : 'Something went wrong.';
@@ -576,7 +573,6 @@
     updateDelegatorContext();
   }
 
-  /* Sessions --------------------------------------------------------------- */
 
   async function loadSessions() {
     els.refreshSessions.disabled = true;
@@ -681,7 +677,6 @@
     }
   }
 
-  /* Transcript ------------------------------------------------------------- */
 
   function resetTranscript() {
     for (const bubble of state.bubbles) bubble.el.remove();
@@ -745,7 +740,6 @@
     if (nearBottom) els.transcript.scrollTop = els.transcript.scrollHeight;
   }
 
-  /* Audio ------------------------------------------------------------------ */
 
   function unlockAudio() {
     try {
@@ -900,7 +894,6 @@
     }
   }
 
-  /* Mute ------------------------------------------------------------------- */
 
   function setMuted(muted, options = {}) {
     const send = options.send !== false;
@@ -928,7 +921,6 @@
     }
   }
 
-  /* Voice session ---------------------------------------------------------- */
 
   function delegatorInstructions(session, tail) {
     return `${DELEGATOR_INSTRUCTIONS}\nViewed session: ${JSON.stringify({
@@ -1209,7 +1201,6 @@
     setActivity('Composing the reply\u2026');
   }
 
-  /* Grok Voice (xAI WebSocket) -------------------------------------------- */
 
   function grokInstructions(session) {
     return `${GROK_INSTRUCTIONS}\nViewed session: ${JSON.stringify({
@@ -1967,7 +1958,6 @@
     renderCallUi();
   }
 
-  /* Tools ------------------------------------------------------------------ */
 
   function jsonToolOutput(value) {
     let text;
@@ -2128,7 +2118,6 @@
     }
   }
 
-  /* Init ------------------------------------------------------------------- */
 
   function init() {
     resetTranscript();

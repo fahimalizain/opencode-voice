@@ -94,7 +94,6 @@ button:focus-visible {
   gap: 14px;
 }
 
-/* Header ------------------------------------------------------------------ */
 
 .topbar {
   display: flex;
@@ -228,7 +227,6 @@ button:focus-visible {
   box-shadow: 0 0 0 3px rgba(255, 111, 128, 0.13);
 }
 
-/* Layout ------------------------------------------------------------------ */
 
 .content {
   display: flex;
@@ -274,7 +272,6 @@ button:focus-visible {
   color: var(--muted-2);
 }
 
-/* Buttons ----------------------------------------------------------------- */
 
 .icon-button {
   flex: 0 0 auto;
@@ -293,7 +290,6 @@ button:focus-visible {
   opacity: 0.5;
 }
 
-/* Session ----------------------------------------------------------------- */
 
 .session-card {
   padding: 15px 15px 14px;
@@ -456,7 +452,6 @@ button:focus-visible {
   line-height: 1.45;
 }
 
-/* Call -------------------------------------------------------------------- */
 
 .call-card {
   display: flex;
@@ -623,7 +618,6 @@ button:focus-visible {
   max-width: 280px;
 }
 
-/* Transcript -------------------------------------------------------------- */
 
 .transcript-card {
   padding: 15px 0 0;
@@ -713,7 +707,6 @@ button:focus-visible {
   display: none;
 }
 
-/* Error ------------------------------------------------------------------- */
 
 .error-banner {
   display: flex;
@@ -754,7 +747,6 @@ button:focus-visible {
   color: #ffb9c2;
 }
 
-/* Footer ------------------------------------------------------------------ */
 
 .footer {
   padding: 2px 0 0;
@@ -822,7 +814,6 @@ button:focus-visible {
   font-weight: 700;
 }
 
-/* Motion ------------------------------------------------------------------ */
 
 @keyframes pulse-dot {
   0%,
