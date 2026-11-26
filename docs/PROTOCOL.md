@@ -335,9 +335,10 @@ Transitions:
 - Sending with `when: hold` does not move a card.
 
 `new_session` puts every session it creates on the board. With `start: false` it stores the
-task text in `pending` instead of prompting; the proxy sends that text and clears it when
-the card is patched to `doing` (from voice or the web), and returns `released`. `start`
-defaults to true when a task is given.
+task text in `pending` instead of prompting. An explicit move to `doing` (voice or web)
+makes the proxy take that text, clear it, send it with `delivery: "steer"`, and report
+`released`; an automatic move from new work clears it silently, so the card never sends both
+the new message and the old one. `start` defaults to true when a task is given.
 
 The board emits a compact digest (≤240 characters, no IDs) into both engines' instructions:
 `Board: in progress: Auth refactor (working); to do: Docs pass +2; done 4.` Grok gets a full

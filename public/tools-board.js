@@ -335,6 +335,8 @@
       if (actual === 'doing' && pending) {
         if (result && result.released === true) {
           say = `Started ${title}.`;
+        } else if (result && result.released === 'unknown') {
+          say = `Moved ${title} to in progress, but I may not have sent the saved task. Check the session.`;
         } else if (result && result.released === false) {
           say = `Moved ${title} to in progress, but I couldn't send the saved task text.`;
         } else if (busy) {

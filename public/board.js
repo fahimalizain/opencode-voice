@@ -46,7 +46,7 @@
 
     async function load(options = {}) {
       if (flight) {
-        if (options.fresh) return flight.then(() => load({ fresh: true }));
+        if (options.fresh) return flight.catch(() => {}).then(() => load({ fresh: true }));
         return flight;
       }
       flight = (async () => {

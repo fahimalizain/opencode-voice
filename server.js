@@ -534,20 +534,22 @@ const sessionCache = new Map();
 
 async function cachedSession(id) {
   const hit = sessionCache.get(id);
-  if (hit && Date.now() - hit.at < 60_000) return hit;
+  if (hit && Date.now() - hit.at < (hit.ttl || 60_000)) return hit;
 
   try {
     const row = (await opencodeJson(`/api/session/${encodeURIComponent(id)}`)).data || null;
-    const entry = { at: Date.now(), row, missing: !row, error: false };
+    const entry = { at: Date.now(), row, missing: !row, error: false, ttl: 60_000 };
     sessionCache.set(id, entry);
     return entry;
   } catch (error) {
     if (error.status === 404) {
-      const entry = { at: Date.now(), row: null, missing: true, error: false };
+      const entry = { at: Date.now(), row: null, missing: true, error: false, ttl: 60_000 };
       sessionCache.set(id, entry);
       return entry;
     }
-    return { at: Date.now(), row: null, missing: false, error: true };
+    const entry = { at: Date.now(), row: null, missing: false, error: true, ttl: 10_000 };
+    sessionCache.set(id, entry);
+    return entry;
   }
 }
 
@@ -698,6 +700,7 @@ async function handleBoard(req, res, id) {
     await mutateBoard(() => {
       delete board.tasks[id];
     });
+    sessionCache.delete(id);
     sendJson(res, 200, { rev: board.rev, removed: true });
     return;
   }
@@ -775,33 +778,65 @@ async function handleBoard(req, res, id) {
     return;
   }
 
-  const previous = current.status;
+  let releaseText = '';
   await mutateBoard(() => {
-    if (body.status !== undefined) current.status = body.status;
-    if (body.note !== undefined) current.note = cleanText(body.note, 120);
-    if (body.pending !== undefined) current.pending = cleanText(body.pending, 500);
-    if (body.title !== undefined && !current.title) current.title = cleanText(body.title, 120);
-    current.movedBy = BOARD_SOURCES.has(body.source) ? body.source : 'voice';
-    current.updatedAt = Date.now();
+    const task = board.tasks[id];
+    if (!task) return;
+
+    const previous = task.status;
+    const auto = body.source === 'auto';
+    if (body.status !== undefined) task.status = body.status;
+    if (body.note !== undefined) task.note = cleanText(body.note, 120);
+    if (body.pending !== undefined) task.pending = cleanText(body.pending, 500);
+    if (body.title !== undefined && !task.title) task.title = cleanText(body.title, 120);
+    task.movedBy = BOARD_SOURCES.has(body.source) ? body.source : 'voice';
+    task.updatedAt = Date.now();
+
+    if (previous !== 'doing' && task.status === 'doing' && task.pending) {
+      if (auto) {
+        task.pending = '';
+      } else {
+        releaseText = task.pending;
+        task.pending = '';
+      }
+    }
   });
 
-  let released = false;
-  if (previous !== 'doing' && current.status === 'doing' && current.pending) {
+  let released;
+  if (releaseText) {
     try {
       await opencodeJson(`/api/session/${encodeURIComponent(id)}/prompt`, {
         method: 'POST',
-        body: { text: current.pending, delivery: 'steer' },
-      });
-      await mutateBoard(() => {
-        current.pending = '';
+        body: { text: releaseText, delivery: 'steer' },
+        timeout: 10_000,
       });
       released = true;
-    } catch {
-      released = false;
+    } catch (error) {
+      if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+        released = 'unknown';
+      } else {
+        try {
+          await mutateBoard(() => {
+            const task = board.tasks[id];
+            if (task && !task.pending) task.pending = releaseText;
+          });
+        } catch {
+        }
+        released = false;
+      }
     }
   }
 
-  sendJson(res, 200, { rev: board.rev, task: { id, ...current }, released });
+  const latest = board.tasks[id];
+  if (!latest) {
+    sendJson(res, 404, { error: 'Not on the board' });
+    return;
+  }
+  sendJson(res, 200, {
+    rev: board.rev,
+    task: { id, ...latest },
+    ...(released === undefined ? {} : { released }),
+  });
 }
 
 async function handleExaSearch(req, res) {
