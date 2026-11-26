@@ -315,15 +315,17 @@ live sessions on every read, so titles, projects, busy flags, outcomes, and pend
 approvals are never stale.
 
 Each card stores `{status, note, pending, title, project, createdAt, updatedAt, movedBy}`.
-`status` is `todo`, `doing`, or `done`. `orphaned` is computed, never stored: a card whose
-session was archived or deleted stays on the board until removed.
+`status` is `todo`, `doing`, or `done`. `orphaned` is computed, never stored: a card is
+orphaned when its session returns 404 or is archived. A per-session lookup failure other
+than 404 leaves the card live and uses its stored title; per-session lookups are cached for
+60 seconds. An orphan stays on the board until removed.
 
 Transitions:
 
 - **To do → In progress** automatically, after the first successful `send_message`,
-  `run_command`, or `new_session` with a task. The proxy also applies it when it sees the
-  session busy (work started at the desk), using a compare-and-set so two clients cannot
-  double-move.
+  `run_command`, or `new_session` with a task. The proxy also applies it when it sees work
+  that started *after* the card last changed (`time.busy > updatedAt`); a card explicitly
+  moved to To do while its session is already running stays there.
 - **Done → In progress** automatically when new work is sent to a done card; the tool says
   so aloud.
 - **Any → any** only through `move_task` or the web card menu. Moves are reversible and
@@ -333,8 +335,9 @@ Transitions:
 - Sending with `when: hold` does not move a card.
 
 `new_session` puts every session it creates on the board. With `start: false` it stores the
-task text in `pending` instead of prompting; `move_task` to `doing` sends that text and
-clears it. `start` defaults to true when a task is given.
+task text in `pending` instead of prompting; the proxy sends that text and clears it when
+the card is patched to `doing` (from voice or the web), and returns `released`. `start`
+defaults to true when a task is given.
 
 The board emits a compact digest (≤240 characters, no IDs) into both engines' instructions:
 `Board: in progress: Auth refactor (working); to do: Docs pass +2; done 4.` Grok gets a full

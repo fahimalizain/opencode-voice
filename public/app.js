@@ -225,6 +225,9 @@
     boardTimer: null,
     boardUnsub: null,
     boardTab: 'doing',
+    openMenuId: null,
+    lastDigestSent: '',
+    lastDigestAt: 0,
   };
 
 
@@ -523,9 +526,7 @@
       const existing = state.sessions.find((session) => session.id === task.id);
       if (existing) {
         existing.title = task.title || existing.title;
-        existing.directory = task.project || existing.directory;
         existing.busy = Boolean(task.busy);
-        existing.updated = task.updatedAt || existing.updated;
       } else {
         state.sessions.push({
           id: task.id,
@@ -594,19 +595,20 @@
 
     const actions = document.createElement('div');
     actions.className = 'board-actions';
-    actions.hidden = true;
-    for (const [status, label] of [
-      ['todo', 'To do'],
-      ['doing', 'In progress'],
-      ['done', 'Done'],
-    ]) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.dataset.move = task.id;
-      button.dataset.status = status;
-      button.textContent = label;
-      if (status === task.status) button.classList.add('is-current');
-      actions.appendChild(button);
+    if (!task.orphaned) {
+      for (const [status, label] of [
+        ['todo', 'To do'],
+        ['doing', 'In progress'],
+        ['done', 'Done'],
+      ]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.move = task.id;
+        button.dataset.status = status;
+        button.textContent = label;
+        if (status === task.status) button.classList.add('is-current');
+        actions.appendChild(button);
+      }
     }
     const remove = document.createElement('button');
     remove.type = 'button';
@@ -614,6 +616,7 @@
     remove.dataset.remove = task.id;
     remove.textContent = 'Remove';
     actions.appendChild(remove);
+    actions.hidden = task.orphaned ? false : state.openMenuId !== task.id;
     card.appendChild(actions);
 
     return card;
@@ -742,6 +745,7 @@
 
   async function moveBoardTask(id, status) {
     if (!state.board) return;
+    state.openMenuId = null;
     try {
       if (status === 'remove') await state.board.remove(id);
       else await state.board.setStatus(id, status, { source: 'web' });
@@ -1192,6 +1196,10 @@
           },
         },
       });
+      if (state.board) {
+        state.lastDigestSent = state.board.digest();
+        state.lastDigestAt = Date.now();
+      }
     } catch {
       // A dropped channel is handled by onclose.
     }
@@ -1453,11 +1461,16 @@
   }
 
   function scheduleInstructionRefresh() {
-    if (!state.connected) return;
+    if (!state.connected || !state.board) return;
+    const digest = state.board.digest();
+    if (digest === state.lastDigestSent) return;
     if (instructionTimer) window.clearTimeout(instructionTimer);
+    const wait = Math.max(0, 15_000 - (Date.now() - state.lastDigestAt));
     instructionTimer = window.setTimeout(() => {
       instructionTimer = null;
-      if (!state.connected) return;
+      if (!state.connected || !state.board) return;
+      const currentDigest = state.board.digest();
+      if (currentDigest === state.lastDigestSent) return;
       if (selectedTransport() === 'websocket') {
         if (
           state.grokResponseActive ||
@@ -1469,13 +1482,15 @@
           return;
         }
         const session = currentSession();
-        if (session && state.ws && state.ws.readyState === WebSocket.OPEN) {
-          state.ws.send(JSON.stringify(buildGrokSessionUpdate(session)));
-        }
-        return;
+        if (!session || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+        state.ws.send(JSON.stringify(buildGrokSessionUpdate(session)));
+      } else {
+        if (!state.dc || state.dc.readyState !== 'open') return;
+        updateDelegatorContext();
       }
-      updateDelegatorContext();
-    }, 2000);
+      state.lastDigestSent = currentDigest;
+      state.lastDigestAt = Date.now();
+    }, 2000 + wait);
   }
 
   function buildGrokSessionUpdate(session) {
@@ -2066,6 +2081,8 @@
     state.userTurns = 0;
     state.userLog = '';
     state.userBase = 0;
+    state.lastDigestSent = '';
+    state.lastDigestAt = 0;
     if (state.refs) state.refs.clear();
     if (state.resolver) state.resolver.reset();
     state.sessionStarted = false;
@@ -2658,13 +2675,16 @@
       const menu = event.target.closest('[data-menu]');
       if (menu) {
         event.stopPropagation();
-        const card = menu.closest('.board-card');
-        const actions = card ? card.querySelector('.board-actions') : null;
-        if (actions) actions.hidden = !actions.hidden;
+        const id = menu.dataset.menu;
+        state.openMenuId = state.openMenuId === id ? null : id;
+        renderBoard();
         return;
       }
       const card = event.target.closest('.board-card');
-      if (card && card.dataset.id) selectSession(card.dataset.id);
+      if (card && card.dataset.id) {
+        state.openMenuId = null;
+        selectSession(card.dataset.id);
+      }
     });
 
     els.boardColumns.addEventListener('keydown', (event) => {

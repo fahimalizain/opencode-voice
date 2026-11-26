@@ -475,9 +475,15 @@ async function persistBoard() {
 
 function mutateBoard(fn) {
   const run = boardQueue.then(async () => {
+    const backup = JSON.stringify(board);
     const result = fn();
     board.rev += 1;
-    await persistBoard();
+    try {
+      await persistBoard();
+    } catch (error) {
+      board = JSON.parse(backup);
+      throw error;
+    }
     return result;
   });
   boardQueue = run.then(
@@ -519,6 +525,32 @@ function sessionProject(row) {
     : '';
 }
 
+function sessionOrphaned(row) {
+  if (!row) return false;
+  return Boolean((row.time && row.time.archived) || row.archived);
+}
+
+const sessionCache = new Map();
+
+async function cachedSession(id) {
+  const hit = sessionCache.get(id);
+  if (hit && Date.now() - hit.at < 60_000) return hit;
+
+  try {
+    const row = (await opencodeJson(`/api/session/${encodeURIComponent(id)}`)).data || null;
+    const entry = { at: Date.now(), row, missing: !row, error: false };
+    sessionCache.set(id, entry);
+    return entry;
+  } catch (error) {
+    if (error.status === 404) {
+      const entry = { at: Date.now(), row: null, missing: true, error: false };
+      sessionCache.set(id, entry);
+      return entry;
+    }
+    return { at: Date.now(), row: null, missing: false, error: true };
+  }
+}
+
 async function boardSnapshot() {
   let sessionsRes;
   let activeRes;
@@ -543,33 +575,31 @@ async function boardSnapshot() {
     approvals.set(request.sessionID, (approvals.get(request.sessionID) || 0) + 1);
   }
 
-  const missing = Object.keys(board.tasks)
-    .filter((id) => !byId.has(id))
-    .slice(0, 20);
-  const fetched = await Promise.all(
-    missing.map(async (id) => {
-      try {
-        const body = await opencodeJson(`/api/session/${encodeURIComponent(id)}`);
-        return [id, body.data || null];
-      } catch {
-        return [id, null];
-      }
-    }),
-  );
-  for (const [id, row] of fetched) {
-    if (row) byId.set(id, row);
+  const missing = Object.keys(board.tasks).filter((id) => !byId.has(id));
+  const lookups = new Map();
+  for (let index = 0; index < missing.length; index += 5) {
+    const batch = missing.slice(index, index + 5);
+    const results = await Promise.all(batch.map((id) => cachedSession(id)));
+    batch.forEach((id, offset) => lookups.set(id, results[offset]));
+  }
+  for (const [id, lookup] of lookups) {
+    if (lookup && lookup.row) byId.set(id, lookup.row);
   }
 
   let changed = false;
   const tasks = [];
   for (const [id, task] of Object.entries(board.tasks)) {
     const row = byId.get(id) || null;
-    if (row && task.status === 'todo' && sessionBusy(row, activeIds)) {
+    const lookup = lookups.get(id) || null;
+    const busyAt = Number(row && row.time && row.time.busy) || 0;
+    if (row && task.status === 'todo' && busyAt > task.updatedAt) {
       task.status = 'doing';
+      task.pending = '';
       task.movedBy = 'auto';
       task.updatedAt = Date.now();
       changed = true;
     }
+    const orphaned = row ? sessionOrphaned(row) : Boolean(lookup && lookup.missing);
     tasks.push({
       id,
       status: task.status,
@@ -579,16 +609,18 @@ async function boardSnapshot() {
       project: sessionProject(row) || task.project,
       busy: sessionBusy(row, activeIds),
       outcome: row && typeof row.outcome === 'string' ? row.outcome : '',
-      orphaned: !row,
+      orphaned,
       approvals: approvals.get(id) || 0,
       createdAt: task.createdAt,
       updatedAt: task.updatedAt,
       movedBy: task.movedBy,
     });
   }
+  let rev = board.rev;
   if (changed) {
     try {
       await mutateBoard(() => {});
+      rev = board.rev;
     } catch {
     }
   }
@@ -604,7 +636,7 @@ async function boardSnapshot() {
       updated: Number(row.time && row.time.updated) || 0,
     }));
 
-  return { rev: board.rev, live: true, tasks, untracked };
+  return { rev, live: true, tasks, untracked };
 }
 
 function storedTasks() {
@@ -640,13 +672,6 @@ async function handleBoard(req, res, id) {
       snapshot = await boardSnapshot();
     } catch {
       snapshot = { rev: board.rev, live: false, tasks: storedTasks(), untracked: [] };
-    }
-    const etag = `"${snapshot.rev}"`;
-    res.setHeader('etag', etag);
-    if (req.headers['if-none-match'] === etag) {
-      res.writeHead(304, { etag });
-      res.end();
-      return;
     }
     const payload = { ...snapshot };
     if (boardWarning) {
@@ -721,7 +746,11 @@ async function handleBoard(req, res, id) {
 
     const now = Date.now();
     const task = normalizeBoardTask({
-      status: body.status === 'doing' || sessionBusy(row, new Set()) ? 'doing' : 'todo',
+      status: BOARD_STATUSES.has(body.status)
+        ? body.status
+        : sessionBusy(row, new Set())
+          ? 'doing'
+          : 'todo',
       note: body.note,
       title: row && row.title,
       project: sessionProject(row),
@@ -746,6 +775,7 @@ async function handleBoard(req, res, id) {
     return;
   }
 
+  const previous = current.status;
   await mutateBoard(() => {
     if (body.status !== undefined) current.status = body.status;
     if (body.note !== undefined) current.note = cleanText(body.note, 120);
@@ -754,10 +784,28 @@ async function handleBoard(req, res, id) {
     current.movedBy = BOARD_SOURCES.has(body.source) ? body.source : 'voice';
     current.updatedAt = Date.now();
   });
-  sendJson(res, 200, { rev: board.rev, task: { id, ...current } });
+
+  let released = false;
+  if (previous !== 'doing' && current.status === 'doing' && current.pending) {
+    try {
+      await opencodeJson(`/api/session/${encodeURIComponent(id)}/prompt`, {
+        method: 'POST',
+        body: { text: current.pending, delivery: 'steer' },
+      });
+      await mutateBoard(() => {
+        current.pending = '';
+      });
+      released = true;
+    } catch {
+      released = false;
+    }
+  }
+
+  sendJson(res, 200, { rev: board.rev, task: { id, ...current }, released });
 }
 
-async function handleExaSearch(req, res) {  if (req.method !== 'POST') {
+async function handleExaSearch(req, res) {
+  if (req.method !== 'POST') {
     res.setHeader('allow', 'POST');
     req.resume();
     sendJson(res, 405, { error: 'Method not allowed' });

@@ -120,6 +120,10 @@
   async function readBoard(args, env) {
     const board = env.board;
     if (!board) return VC.fail('The board is unavailable right now.');
+    try {
+      await board.load({ fresh: true });
+    } catch {
+    }
 
     const query = VC.collapse(args.query).slice(0, 80);
     if (query) return searchTasks(query, env, board);
@@ -203,8 +207,9 @@
     });
   }
 
-  function resolveTask(env, raw) {
+  function resolveTask(env, raw, status) {
     const board = env.board;
+    const allowOrphan = status === 'remove';
     const text = typeof raw === 'string' ? raw.trim() : '';
     if (text) {
       const direct = env.refs.get(text);
@@ -213,6 +218,38 @@
         if (task) return { task, id: direct };
       }
     }
+
+    const needle = VC.normalize(text);
+    if (needle) {
+      const words = needle.split(' ').filter(Boolean);
+      const allMatches = board.tasks().filter((task) => {
+        const hay = VC.normalize(`${task.title || ''} ${task.project || ''}`);
+        return words.every((word) => hay.includes(word));
+      });
+      const matches = allowOrphan
+        ? allMatches
+        : allMatches.filter((task) => !task.orphaned);
+      if (!matches.length && allMatches.length === 1) {
+        return { id: allMatches[0].id, task: allMatches[0] };
+      }
+      if (matches.length === 1) return { id: matches[0].id, task: matches[0] };
+      if (matches.length > 1 && matches.length <= 4) {
+        return {
+          choice: matches.map((task) => ({
+            id: task.id,
+            title: task.title,
+            directory: task.project,
+          })),
+        };
+      }
+    }
+
+    if (!text) {
+      const focus = typeof env.focusId === 'function' ? env.focusId() : '';
+      const task = focus ? board.byId(focus) : null;
+      if (task && (allowOrphan || !task.orphaned)) return { id: task.id, task };
+    }
+
     const result = env.resolver.resolve(text);
     if (result.session) {
       return { id: result.session.id, task: board.byId(result.session.id), session: result.session };
@@ -226,8 +263,12 @@
     if (!board) return VC.fail('The board is unavailable right now.');
     const status = statusOf(args.status);
     if (!status) return VC.fail('To do, in progress, done, or off the board?');
+    try {
+      await board.load({ fresh: true });
+    } catch {
+    }
 
-    const target = resolveTask(env, args.session);
+    const target = resolveTask(env, args.session, status);
     if (target.choice) {
       const parts = target.choice.slice(0, 3).map((session) => {
         const task = board.byId(session.id);
@@ -238,28 +279,15 @@
       return VC.fail(`${parts.join('; ')}. Which one?`, {
         needs: 'choice',
         choices: target.choice.slice(0, 4).map((session) => ({
-          ref: env.refs.add('s', session.id),
+          ref: env.refs.add(board.byId(session.id) ? 't' : 's', session.id),
           title: VC.collapse(session.title),
         })),
       });
     }
-    if (!target.id && args.session) {
-      const needle = VC.normalize(args.session);
-      const matches = board
-        .liveTasks()
-        .filter((task) => {
-          const hay = VC.normalize(task.title);
-          return hay && (hay.includes(needle) || needle.includes(hay));
-        });
-      if (matches.length === 1) target.task = matches[0];
-      if (matches.length === 1) target.id = matches[0].id;
-      if (matches.length > 1) {
-        return VC.fail(
-          `${matches.slice(0, 3).map((task) => `${nameOf(task)} ${STATUS_WORD[task.status]}`).join('; ')}. Which one?`,
-        );
-      }
-    }
     if (!target.id) return VC.fail("I couldn't find that task on the board or in recent sessions.");
+    if (target.task && target.task.orphaned && status !== 'remove') {
+      return VC.fail('That session is archived. I can only take it off the board.');
+    }
 
     const title = nameOf(target.task || target.session);
     const refs = {};
@@ -275,48 +303,51 @@
 
       if (!target.task) {
         await board.add(target.id, { status });
-        return VC.ok(`Added ${title} to the board as ${STATUS_WORD[status]}.`, { refs });
+        const added = board.byId(target.id);
+        const actual = added ? added.status : status;
+        return VC.ok(`Added ${title} to the board as ${STATUS_WORD[actual]}.`, {
+          refs,
+          status: actual,
+        });
       }
 
       const previous = target.task.status;
       const busy = target.task.busy;
       const pending = target.task.pending;
-      if (args.note !== undefined) {
-        await board.setStatus(target.id, status, { note: VC.collapse(args.note).slice(0, 120) });
-      } else {
-        await board.setStatus(target.id, status);
-      }
+      const result =
+        args.note !== undefined
+          ? await board.setStatus(target.id, status, {
+              note: VC.collapse(args.note).slice(0, 120),
+            })
+          : await board.setStatus(target.id, status);
+      const updated = board.byId(target.id) || target.task;
+      const actual = (result && result.task && result.task.status) || updated.status || status;
 
       let say;
-      if (status === 'doing' && previous === 'done') {
+      if (actual === 'doing' && previous === 'done') {
         say = `Moved ${title} back to in progress.`;
-      } else if (previous === status) {
-        say = `${title} is already ${STATUS_WORD[status]}.`;
+      } else if (previous === actual) {
+        say = `${title} is already ${STATUS_WORD[actual]}.`;
       } else {
-        say = `Moved ${title} to ${STATUS_WORD[status]}.`;
+        say = `Moved ${title} to ${STATUS_WORD[actual]}.`;
       }
 
-      if (status === 'doing' && pending && !busy) {
-        try {
-          await env.post(`/api/session/${encodeURIComponent(target.id)}/prompt`, {
-            text: pending,
-            delivery: 'steer',
-          });
-          await board.setPending(target.id, '');
+      if (actual === 'doing' && pending) {
+        if (result && result.released === true) {
           say = `Started ${title}.`;
-        } catch {
+        } else if (result && result.released === false) {
           say = `Moved ${title} to in progress, but I couldn't send the saved task text.`;
+        } else if (busy) {
+          say += " It's already running, so I left the saved task on the card.";
         }
-      } else if (status === 'doing' && pending && busy) {
-        say += " It's already running, so I left the saved task on the card.";
-      } else if (status === 'doing' && !busy) {
-        say += ' It has nothing to do yet; what should it work on?';
+      } else if (actual === 'doing' && !busy) {
+        say += " It's idle. What should it work on next?";
       }
 
-      if ((status === 'todo' || status === 'done') && busy) {
+      if ((actual === 'todo' || actual === 'done') && busy) {
         say += " It's still working; want me to stop it?";
       }
-      return VC.ok(VC.sentenceTrim(say, 340), { refs, status, previous });
+      return VC.ok(VC.sentenceTrim(say, 340), { refs, status: actual, previous });
     } catch {
       return VC.fail('I could not update the board right now.');
     }

@@ -130,7 +130,7 @@ Exposed as `window.VoiceBoard`:
 
 ```js
 create({ get, put, patch, del }) -> {
-  load(), tasks(), liveTasks(), untracked(), byId(id), counts(), digest(),
+  load({ fresh? }), tasks(), liveTasks(), untracked(), byId(id), counts(), digest(),
   add(id, { status }), setStatus(id, status, { ifStatus, note, pending, source }),
   setPending(id, text), remove(id), advance(id),
   rev(), live(), warning(), clearWarning(),
@@ -138,10 +138,15 @@ create({ get, put, patch, del }) -> {
 }
 ```
 
+`load({ fresh: true })` waits for any request already in flight and then refetches, so a
+read after a mutation cannot return an older snapshot. `setStatus` and `add` return the
+proxy body (`{ rev, task, released? }`) after refreshing the cache.
+
 `advance(id)` is the only automatic transition: `todo → doing`, or `done → doing` when new
-work reopens a card. It uses `ifStatus`, so a concurrent move is a no-op. The client keeps a
-signature of the snapshot and only notifies subscribers when revision, liveness, warning, or
-a card's status/busy/approvals changed.
+work reopens a card. It refetches first and uses `ifStatus`, so a concurrent move is a
+no-op. The client keeps a signature of the snapshot and only notifies subscribers when
+revision, liveness, warning, a card's status/busy/approvals/note/title, or the untracked
+list changed.
 
 ## `public/notifier.js`
 

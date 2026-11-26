@@ -20,7 +20,13 @@
         next.rev,
         next.live ? 1 : 0,
         next.warning,
-        next.tasks.map((task) => `${task.id}:${task.status}:${task.busy ? 1 : 0}:${task.approvals}`).join(','),
+        next.tasks
+          .map(
+            (task) =>
+              `${task.id}:${task.status}:${task.busy ? 1 : 0}:${task.approvals}:${task.note}:${task.title}`,
+          )
+          .join(','),
+        next.untracked.map((item) => `${item.id}:${item.title}:${item.busy ? 1 : 0}`).join(','),
       ].join('|');
     }
 
@@ -38,8 +44,11 @@
       return snapshot;
     }
 
-    async function load() {
-      if (flight) return flight;
+    async function load(options = {}) {
+      if (flight) {
+        if (options.fresh) return flight.then(() => load({ fresh: true }));
+        return flight;
+      }
       flight = (async () => {
         try {
           const body = await env.get('/local/board');
@@ -66,24 +75,27 @@
       if (options.ifStatus) body.ifStatus = options.ifStatus;
       if (options.note !== undefined) body.note = options.note;
       if (options.pending !== undefined) body.pending = options.pending;
-      await env.patch(`/local/board/${encodeURIComponent(id)}`, body);
-      return load();
+      const result = await env.patch(`/local/board/${encodeURIComponent(id)}`, body);
+      await load({ fresh: true });
+      return result || {};
     }
 
     async function setPending(id, pending) {
-      await env.patch(`/local/board/${encodeURIComponent(id)}`, {
+      const result = await env.patch(`/local/board/${encodeURIComponent(id)}`, {
         pending,
         source: 'voice',
       });
-      return load();
+      await load({ fresh: true });
+      return result || {};
     }
 
     async function add(id, options = {}) {
-      await env.put(`/local/board/${encodeURIComponent(id)}`, {
-        status: options.status === 'doing' ? 'doing' : 'todo',
+      const result = await env.put(`/local/board/${encodeURIComponent(id)}`, {
+        status: options.status || 'todo',
         ...(options.note ? { note: options.note } : {}),
       });
-      return load();
+      await load({ fresh: true });
+      return result || {};
     }
 
     async function remove(id) {
@@ -92,11 +104,15 @@
     }
 
     async function advance(id) {
+      try {
+        await load({ fresh: true });
+      } catch {
+      }
       const task = byId(id);
       if (!task || task.orphaned) return null;
       if (task.status === 'todo') {
         try {
-          await setStatus(id, 'doing', { ifStatus: 'todo' });
+          await setStatus(id, 'doing', { ifStatus: 'todo', source: 'auto' });
           return { previous: 'todo' };
         } catch {
           return null;
@@ -104,7 +120,7 @@
       }
       if (task.status === 'done') {
         try {
-          await setStatus(id, 'doing', { ifStatus: 'done' });
+          await setStatus(id, 'doing', { ifStatus: 'done', source: 'auto' });
           return { previous: 'done' };
         } catch {
           return null;
@@ -133,7 +149,7 @@
       const done = tasks.filter((task) => task.status === 'done');
       const parts = [];
       if (doing.length) {
-        const names = doing.slice(0, 2).map((task) => `${titleOf(task)} (${task.busy ? 'working' : 'idle'})`);
+        const names = doing.slice(0, 2).map(titleOf);
         parts.push(`in progress: ${names.join(', ')}${doing.length > 2 ? ` +${doing.length - 2}` : ''}`);
       }
       if (todo.length) {

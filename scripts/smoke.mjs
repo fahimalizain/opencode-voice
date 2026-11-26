@@ -168,15 +168,23 @@ const boardTasks = [
 ];
 const boardCalls = [];
 const boardMock = {
+  load: async () => ({}),
   tasks: () => boardTasks.slice(),
   liveTasks: () => boardTasks.filter((task) => !task.orphaned),
   untracked: () => [],
   byId: (id) => boardTasks.find((task) => task.id === id) || null,
   counts: () => ({ todo: 1, doing: 1, done: 1 }),
-  digest: () => 'Board: in progress: Auth refactor (working); to do: Auth docs; done 1.',
+  digest: () => 'Board: in progress: Auth refactor; to do: Auth docs; done 1.',
   add: async (id, options) => boardCalls.push(['add', id, options]),
   remove: async (id) => boardCalls.push(['remove', id]),
-  setStatus: async (id, status, options) => boardCalls.push(['status', id, status, options]),
+  setStatus: async (id, status, options) => {
+    boardCalls.push(['status', id, status, options]);
+    const task = boardTasks.find((row) => row.id === id);
+    if (task) task.status = status;
+    const released = id === 'ses_auth2' && status === 'doing';
+    if (released && task) task.pending = '';
+    return { task: { id, status }, released };
+  },
   setPending: async (id, value) => boardCalls.push(['pending', id, value]),
 };
 const boardEnv = {
@@ -200,12 +208,12 @@ const moved = await VoiceToolsBoard.run(
 );
 assert.ok(moved.ok, 'move_task should succeed');
 assert.ok(
-  boardCalls.some(([kind, id, status]) => kind === 'status' && id === 'ses_auth2' && status === 'doing'),
-  'move_task must patch the card',
+  /Started/.test(moved.say),
+  'move_task should report the released saved task',
 );
 assert.ok(
-  boardCalls.some(([kind]) => kind === 'post'),
-  'move_task must release a held task',
+  boardCalls.some(([kind, id, status]) => kind === 'status' && id === 'ses_auth2' && status === 'doing'),
+  'move_task must patch the card',
 );
 
 console.log(`smoke ok: ${seen.size} tools across ${modules.length} modules`);
