@@ -25,6 +25,10 @@ OpenCode server. `/local/*` routes are handled by the proxy itself and are not f
 | `GET` | `/local/grok/status` | Report whether an xAI OAuth credential exists |
 | `GET` | `/local/exa/status` | Report whether an Exa API key is readable |
 | `POST` | `/local/exa/search` | Proxy an Exa search with the server-side key |
+| `GET` | `/local/board` | Task board joined with live sessions, active work, and approvals |
+| `PUT` | `/local/board/{sessionID}` | Add a session to the board |
+| `PATCH` | `/local/board/{sessionID}` | Move or annotate a card |
+| `DELETE` | `/local/board/{sessionID}` | Remove a card without touching the session |
 | `POST` | `/api/experimental/voice/session` | Create a server-brokered GPT-Live session |
 | `POST` | `/local/grok/session` | Mint a short-lived xAI realtime token |
 | `GET` | `/api/session?limit=30&order=desc&parentID=null&archived=false` | Recent top-level sessions |
@@ -276,8 +280,10 @@ One confident winner becomes the focus. Two to four close matches return
 
 | Tool | Arguments | Backing |
 | --- | --- | --- |
-| `find_sessions` | `query?`, `only_active?`, `limit?` | `GET /api/session`, `GET /api/session/active` |
 | `status` | `session?` | active + permissions + forms (+ inbox count per session) |
+| `board` | `status?: todo\|doing\|done\|all`, `query?` | `GET /local/board` |
+| `move_task` | `session?`, `status: todo\|doing\|done\|remove`, `note?` | `PATCH/DELETE /local/board/{id}` |
+| `new_session` | `task?`, `project?`, `agent?`, `model?`, `title?`, `start?` | `POST /api/session`, `POST .../prompt`, `PUT /local/board/{id}` |
 | `read_reply` | `session?`, `detail?: brief\|full\|more` | `GET /api/session/{id}/message` |
 | `send_message` | `session?`, `text`, `when?: now\|after_current\|hold`, `include_last_search?` | `POST /api/session/{id}/prompt` |
 | `interrupt` | `session?` | `POST /api/session/{id}/interrupt` |
@@ -290,7 +296,6 @@ One confident winner becomes the focus. Two to four close matches return
 
 | Tool | Arguments | Backing |
 | --- | --- | --- |
-| `new_session` | `task?`, `project?`, `agent?`, `model?`, `title?` | `POST /api/session` then `POST .../prompt` |
 | `run_command` | `session?`, `name`, `arguments?` | `POST /api/session/{id}/command` |
 | `rename_session` | `session?`, `title` | `PATCH /api/session/{id}` |
 | `compact_session` | `session?` | `POST /api/session/{id}/compact` |
@@ -300,6 +305,45 @@ One confident winner becomes the focus. Two to four close matches return
 | `ask_session` | `session?`, `question` | `POST /api/session/{id}/generate` |
 | `wait_for` | `session?`, `seconds?` | polls `GET /api/session/active` every 1 s |
 | `set_announcements` | `mode: all\|blocking_only\|off`, `minutes?` | local |
+
+### Task board
+
+A card is an OpenCode session, keyed by the session id. Cards persist in
+`~/.local/share/opencode-voice/board.json` (override with `BOARD_FILE`), written through the
+proxy with an atomic temp-file rename and a `.bak` copy. The proxy joins stored cards with
+live sessions on every read, so titles, projects, busy flags, outcomes, and pending
+approvals are never stale.
+
+Each card stores `{status, note, pending, title, project, createdAt, updatedAt, movedBy}`.
+`status` is `todo`, `doing`, or `done`. `orphaned` is computed, never stored: a card whose
+session was archived or deleted stays on the board until removed.
+
+Transitions:
+
+- **To do → In progress** automatically, after the first successful `send_message`,
+  `run_command`, or `new_session` with a task. The proxy also applies it when it sees the
+  session busy (work started at the desk), using a compare-and-set so two clients cannot
+  double-move.
+- **Done → In progress** automatically when new work is sent to a done card; the tool says
+  so aloud.
+- **Any → any** only through `move_task` or the web card menu. Moves are reversible and
+  never stop, archive, or delete the session.
+- **Never to Done automatically.** A session going idle, finishing, failing, or being
+  interrupted does not change its card. That is the whole point of the board.
+- Sending with `when: hold` does not move a card.
+
+`new_session` puts every session it creates on the board. With `start: false` it stores the
+task text in `pending` instead of prompting; `move_task` to `doing` sends that text and
+clears it. `start` defaults to true when a task is given.
+
+The board emits a compact digest (≤240 characters, no IDs) into both engines' instructions:
+`Board: in progress: Auth refactor (working); to do: Docs pass +2; done 4.` Grok gets a full
+`session.update` two seconds after a board change when no response or tool round is active;
+GPT-Live reuses `updateDelegatorContext()`.
+
+The web UI replaces the old session picker with three columns on desktop and a segmented
+control on mobile. Tapping a card focuses it for voice; `⋯` moves or removes it; untracked
+recent sessions appear under a collapsed "Other recent sessions" list with an Add button.
 
 ### Approvals
 

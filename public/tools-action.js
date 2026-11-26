@@ -318,7 +318,12 @@
 
   function sessionProject(session) {
     if (!session || typeof session.directory !== 'string' || !session.directory) return '';
-    return plainSpeech(Core.speakPath(session.directory), 28);
+    const trimmed = session.directory.replace(/[\\/]+$/, '');
+    let base = Core.speakPath(trimmed);
+    if (/^session-[0-9a-f-]{8,}$/i.test(base)) {
+      base = Core.speakPath(trimmed.replace(/[\\/][^\\/]+$/, ''));
+    }
+    return plainSpeech(base, 28);
   }
 
   function refValue(env, prefix, ref) {
@@ -503,7 +508,7 @@
       return { selected: [] };
     }
 
-    const except = /^(?:all|everything|both)(?:\s+of\s+(?:them|those))?\s+(?:except|but)\s+(.+)$/i.exec(
+    const except = /^(?:all|everything|both)(?:\s+of\s+(?:them|those))?\s+(?:except|but)(?:\s+for)?\s+(.+)$/i.exec(
       clean,
     );
     if (except) {
@@ -780,6 +785,12 @@
   function mapAnswer(field, raw, context) {
     const kind = fieldKind(field);
     if (kind === 'external') return { external: true };
+    if (Array.isArray(raw) && kind !== 'multiselect') {
+      if (raw.length !== 1) {
+        return { ask: `I did not catch one value. ${fieldQuestion(context.form, field)}` };
+      }
+      raw = raw[0];
+    }
 
     if (kind === 'option') {
       const options = optionsOf(field);
@@ -1043,7 +1054,7 @@
     if (!observe || typeof observe.permissionRisk !== 'function') return local;
 
     let best = local;
-    for (const resource of resources) {
+    for (const resource of resources.slice(0, 8)) {
       try {
         const value = observe.permissionRisk(resource, action, directory);
         const resolved = value && typeof value.then === 'function' ? await value : value;
@@ -1083,13 +1094,16 @@
   }
 
   function targetSpeech(resources) {
-    const list = (Array.isArray(resources) ? resources : typeof resources === 'string' ? [resources] : []).filter(
-      (resource) => typeof resource === 'string' && resource.trim(),
-    );
+    const list = (Array.isArray(resources)
+      ? resources
+      : typeof resources === 'string'
+        ? [resources]
+        : []
+    ).filter((resource) => typeof resource === 'string' && resource.trim());
     if (!list.length) return '';
 
     const first = list[0].trim();
-    if (/^https?:\/\//i.test(first)) return 'a web link';
+    if (/^(?:https?:\/\/|www\.)/i.test(first)) return 'a web link';
 
     const text = cleanResource(first);
     if (!text) return '';
@@ -1141,6 +1155,7 @@
         ? 'reject'
         : '';
     if (!decision) {
+      arm = null;
       return Core.fail('Do you want me to approve it once, or reject it?');
     }
 
@@ -1262,6 +1277,7 @@
       request_id: request.id,
       session_id: request.sessionID,
       title,
+      project: sessionProject(session),
       ...(token ? { ref: token, refs } : {}),
     };
 
@@ -1596,9 +1612,13 @@
     formSessions.set(detail.id, sessionID);
     const refs = {};
     const token = rememberForm(env, { id: detail.id, sessionID, title: detail.title }, refs);
+    const formSession = sessionById(env, sessionID) || (await loadSession(env, sessionID));
     const extras = {
       form_id: detail.id,
       session_id: sessionID,
+      ...(formSession
+        ? { session_title: sessionTitle(formSession), project: sessionProject(formSession) }
+        : {}),
       ...(token ? { ref: token } : {}),
       ...(Object.keys(refs).length ? { refs } : {}),
     };
@@ -1714,18 +1734,25 @@
         drafts.delete(detail.id);
         return Core.fail('That form was already handled.', extras);
       }
+      if (statusCode < 400 || statusCode >= 500) {
+        return Core.fail("I couldn't submit that form right now. The answers are still here.", extras);
+      }
       const message = plainSpeech(messageOf(error), 140);
-      const discussed = message
+      const said = message && !/[.!?]$/.test(message) ? `${message}.` : message;
+      const discussed = said
         ? fields.find((field) => {
             const title = normalize(field.title);
             const key = normalize(field.key);
-            const body = normalize(message);
+            const body = normalize(said);
             return (title && body.includes(title)) || (key && body.includes(key));
           })
         : null;
-      const prefix = discussed ? `${fieldLabel(discussed)}: ` : '';
-      if (message) {
-        return Core.fail(`${prefix}${message} Try again.`, { ...extras, needs: 'answer' });
+      const prefix =
+        discussed && !normalize(said).startsWith(normalize(fieldLabel(discussed)))
+          ? `${fieldLabel(discussed)}: `
+          : '';
+      if (said) {
+        return Core.fail(`${prefix}${said} Try again.`, { ...extras, needs: 'answer' });
       }
       return Core.fail('The form did not accept that answer. Try again.', {
         ...extras,
@@ -1751,8 +1778,9 @@
     if (!Number.isInteger(results)) results = 2;
     results = Math.min(3, Math.max(1, results));
 
-    const recency = ['any', 'day', 'week', 'month', 'year'].includes(args.recency)
-      ? args.recency
+    const recencyValue = typeof args.recency === 'string' ? args.recency.toLowerCase() : 'any';
+    const recency = ['any', 'day', 'week', 'month', 'year'].includes(recencyValue)
+      ? recencyValue
       : 'any';
 
     const turn = markOf(env);
@@ -1835,7 +1863,7 @@
   }
 
   function setAnnouncements(args, env) {
-    const mode = args.mode;
+    const mode = typeof args.mode === 'string' ? args.mode.toLowerCase() : '';
     if (!['all', 'blocking_only', 'off'].includes(mode)) {
       return Core.fail('I can announce everything, only things that need you, or stay quiet. Which?');
     }

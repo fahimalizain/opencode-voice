@@ -79,9 +79,11 @@ last candidate list, or a fuzzy title/project fragment.
   get(path),                   // GET  /api/...  -> parsed body; throws AppError
   post(path, body),            // POST /api/...  -> parsed body; throws AppError
   patch(path, body),           // PATCH /api/...
+  put(path, body),             // PUT /local/board/...
   del(path),                   // DELETE /api/... -> parsed body; throws AppError
   sessions(),                  // [{ id, title, directory, updated, busy, outcome }]
   addSession(row),             // upsert one session into the client list
+  board,                       // VoiceBoard client, or null
   currentId(), focusId(), setFocus(id),
   refs,                        // VoiceCore.Refs (session refs)
   resolver,                    // VoiceCore.createResolver(...)
@@ -114,12 +116,32 @@ window.VoiceToolsX = {
 `run` must never throw for expected conditions; return `env`-free `VoiceCore.fail(...)`
 instead. `app.js` still catches unexpected throws and turns them into a failed result.
 
-- `tools-observe.js` — `find_sessions`, `status`, `read_reply`, `summarize_changes`,
+- `tools-observe.js` — `status`, `read_reply`, `summarize_changes`,
   `ask_session`, `list_options`, `wait_for`
 - `tools-control.js` — `send_message`, `interrupt`, `new_session`, `run_command`,
   `rename_session`, `compact_session`, `set_agent_model`
 - `tools-action.js` — `answer_permission`, `answer_form`, `web_search`, `end_call`,
   `set_announcements`
+- `tools-board.js` — `board`, `move_task`
+
+## `public/board.js`
+
+Exposed as `window.VoiceBoard`:
+
+```js
+create({ get, put, patch, del }) -> {
+  load(), tasks(), liveTasks(), untracked(), byId(id), counts(), digest(),
+  add(id, { status }), setStatus(id, status, { ifStatus, note, pending, source }),
+  setPending(id, text), remove(id), advance(id),
+  rev(), live(), warning(), clearWarning(),
+  subscribe(fn) -> unsubscribe
+}
+```
+
+`advance(id)` is the only automatic transition: `todo → doing`, or `done → doing` when new
+work reopens a card. It uses `ifStatus`, so a concurrent move is a no-op. The client keeps a
+signature of the snapshot and only notifies subscribers when revision, liveness, warning, or
+a card's status/busy/approvals changed.
 
 ## `public/notifier.js`
 

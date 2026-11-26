@@ -52,34 +52,6 @@
   const DEFINITIONS = [
     {
       type: 'function',
-      name: 'find_sessions',
-      description:
-        'Find recent top-level sessions, optionally filtered by fuzzy title or project words. Returns refs for follow-up tools.',
-      tier: 'core',
-      parameters: {
-        type: 'object',
-        properties: {
-          query: {
-            type: 'string',
-            description: 'Fuzzy words from a session title or project. Omit to list recent sessions.',
-          },
-          only_active: {
-            type: 'boolean',
-            description: 'Only sessions that are currently working.',
-          },
-          limit: {
-            type: 'integer',
-            minimum: 1,
-            maximum: 30,
-            description: 'How many sessions to return. Defaults to 8.',
-          },
-        },
-        required: [],
-        additionalProperties: false,
-      },
-    },
-    {
-      type: 'function',
       name: 'status',
       description:
         'Check what is running and what is waiting on the user, for all sessions or one session. Includes the top pending permission or form in full.',
@@ -938,6 +910,12 @@
     });
   }
 
+  function boardWord(status) {
+    if (status === 'doing') return 'in progress';
+    if (status === 'done') return 'done';
+    return 'to do';
+  }
+
   async function statusSession(env, raw) {
     const resolved = resolveTarget(env, raw, true);
     if (resolved.failure) return resolved.failure;
@@ -1025,6 +1003,9 @@
     } else {
       parts.push('Nothing is waiting on you.');
     }
+
+    const boardTask = env.board ? env.board.byId(id) : null;
+    if (boardTask) parts.push(`On the board: ${boardWord(boardTask.status)}.`);
 
     return okWith(parts.join(' '), refs, {
       session: view,

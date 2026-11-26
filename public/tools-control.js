@@ -65,8 +65,8 @@
       type: 'function',
       name: 'new_session',
       description:
-        'Create a new session, optionally in a project, with an agent and model, then give it a task.',
-      tier: 'extended',
+        'Create an OpenCode session and put it on the task board. Give it a task to start it, or hold it in to do.',
+      tier: 'core',
       parameters: {
         type: 'object',
         properties: {
@@ -89,6 +89,11 @@
           title: {
             type: 'string',
             description: 'Title for the new session.',
+          },
+          start: {
+            type: 'boolean',
+            description:
+              'Start working immediately. Defaults to true when a task is given, false otherwise.',
           },
         },
         required: [],
@@ -230,6 +235,15 @@
     if (typeof env.addSession === 'function') env.addSession(session);
     env.setFocus(session.id);
     return ref;
+  }
+
+  async function advance(env, id) {
+    if (!env.board || typeof env.board.advance !== 'function') return null;
+    try {
+      return await env.board.advance(id);
+    } catch {
+      return null;
+    }
   }
 
   function resolveSession(env, input) {
@@ -549,6 +563,7 @@
     const ref = track(env, session);
     await env.post(`/api/session/${encodeURIComponent(session.id)}/prompt`, payload);
     env.notifier?.watch(session.id);
+    const moved = when === 'hold' ? null : await advance(env, session.id);
 
     const quoted = quotedTitle(session);
     let say;
@@ -559,6 +574,7 @@
     } else {
       say = `Sent to ${quoted}.${env.notifier ? " I'll tell you when it's done." : ''}`;
     }
+    if (moved && moved.previous === 'done') say += ' I moved it back to in progress.';
 
     return V.ok(say, {
       sent: true,
@@ -592,6 +608,7 @@
   async function newSession(args, env) {
     const task = typeof args.task === 'string' ? args.task.trim() : '';
     const wantedTitle = safeTitle(args.title);
+    const start = task ? args.start !== false : false;
 
     const project = await chooseProject(env, args.project);
     if (project.fail) return project.fail;
@@ -622,22 +639,47 @@
     const projectName = project.entry ? projectLabel(project.entry) : '';
     const agentName = agent.entry ? agentLabel(agent.entry) : '';
 
-    const pieces = [title ? `Started "${title}"` : 'Started a new session'];
-    if (projectName) pieces.push(`in ${projectName}`);
-    if (agentName) pieces.push(`with the ${agentName} agent`);
+    let onBoard = false;
+    if (env.board) {
+      try {
+        await env.board.add(session.id, { status: start ? 'doing' : 'todo' });
+        if (task && !start) await env.board.setPending(session.id, task);
+        onBoard = true;
+      } catch {
+        onBoard = false;
+      }
+    }
 
-    let say = `${pieces.join(' ')}${task ? ' and gave it the task' : ''}.`;
+    let say;
+    if (start) {
+      const pieces = [title ? `Started "${title}"` : 'Started a new session'];
+      if (projectName) pieces.push(`in ${projectName}`);
+      if (agentName) pieces.push(`with the ${agentName} agent`);
+      say = `${pieces.join(' ')}${task ? ' and gave it the task' : ''}.`;
+      if (onBoard) say += ' It is in progress on the board.';
+    } else {
+      say = title ? `Added "${title}"` : 'Added a new session';
+      if (projectName) say += ` in ${projectName}`;
+      say += task ? ' to your to-do list.' : ' to your board under to do.';
+    }
     if (project.defaulted) {
       say += " I couldn't match that project, so it's in the default folder.";
     }
 
-    if (task) {
+    if (start && task) {
       try {
         await env.post(`/api/session/${encodeURIComponent(session.id)}/prompt`, {
           text: task,
           delivery: 'steer',
         });
       } catch {
+        if (env.board) {
+          try {
+            await env.board.setStatus(session.id, 'todo');
+            await env.board.setPending(session.id, task);
+          } catch {
+          }
+        }
         return V.fail(
           `I started ${title ? `"${title}"` : 'a new session'} but could not give it the task.`,
           {
@@ -657,6 +699,7 @@
       title: title || undefined,
       project: projectName || undefined,
       agent: agentName || undefined,
+      board: onBoard ? (start ? 'doing' : 'todo') : undefined,
     });
   }
 
@@ -698,6 +741,7 @@
       text,
     });
     env.notifier?.watch(session.id);
+    await advance(env, session.id);
 
     return V.ok(`Running "${command.name}" in ${quotedTitle(session)}.`, {
       started: true,

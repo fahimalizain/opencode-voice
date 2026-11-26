@@ -15,9 +15,12 @@
     '',
     'TOOLS',
     '- Refer to sessions in plain words ("the auth one", "this", "the second one"); the tools resolve them. If a tool says it needs a choice, read the choices and ask; never guess.',
-    '- One user request usually needs one tool call. Do not call find_sessions before acting on a session the user already named.',
+    '- One user request usually needs one tool call. Do not call board before acting on a task the user already named.',
     '- Coding work: send_message. "After it is done" means when=after_current; "save it for later" means when=hold.',
     '- "What is going on / anything need me / did it finish?": status. "What did it say?": read_reply. "Keep going": read_reply detail=more.',
+    '- "What is next / what is on my plate?": answer from the Board line in these instructions. Call board only for detail, another column, or other sessions.',
+    '- "Mark it done / start it / move it back / take it off the board": move_task. A move never starts, stops, or archives the session by itself.',
+    '- "Add a task / start something new": new_session. Use start false when they say not to start yet.',
     '- Never claim something finished, was approved, or was answered unless a tool result says so.',
     '- After sending work, say it was sent and that you will tell them when it is done. Only call wait_for if the user asks you to wait; never call it twice in a row.',
     '',
@@ -78,8 +81,8 @@
 
 
   const READ_ONLY_TOOLS = new Set([
-    'find_sessions',
     'status',
+    'board',
     'read_reply',
     'summarize_changes',
     'ask_session',
@@ -89,7 +92,12 @@
   ]);
 
   function toolDefinitions(engine) {
-    const modules = [window.VoiceToolsObserve, window.VoiceToolsControl, window.VoiceToolsAction];
+    const modules = [
+      window.VoiceToolsObserve,
+      window.VoiceToolsControl,
+      window.VoiceToolsAction,
+      window.VoiceToolsBoard,
+    ];
     const coreOnly = engine === 'grok';
     return modules
       .filter((module) => module && typeof module.definitions === 'function')
@@ -119,17 +127,24 @@
 
   const $ = (id) => document.getElementById(id);
 
+  let instructionTimer = null;
+
   const els = {
     statusPill: $('statusPill'),
     statusText: $('statusText'),
     errorBanner: $('errorBanner'),
     errorText: $('errorText'),
     dismissError: $('dismissError'),
-    refreshSessions: $('refreshSessions'),
-    sessionToggle: $('sessionToggle'),
-    sessionTitle: $('sessionTitle'),
-    sessionMeta: $('sessionMeta'),
-    sessionList: $('sessionList'),
+    refreshBoard: $('refreshBoard'),
+    boardFocus: $('boardFocus'),
+    boardTabs: $('boardTabs'),
+    boardColumns: $('boardColumns'),
+    boardUntracked: $('boardUntracked'),
+    boardOther: $('boardOther'),
+    countTodo: $('countTodo'),
+    countDoing: $('countDoing'),
+    countDone: $('countDone'),
+    countOther: $('countOther'),
     callButton: $('callButton'),
     callLabel: $('callLabel'),
     callStatus: $('callStatus'),
@@ -206,6 +221,10 @@
     toolAbort: null,
     toolReadOnly: false,
     callEnding: false,
+    board: null,
+    boardTimer: null,
+    boardUnsub: null,
+    boardTab: 'doing',
   };
 
 
@@ -385,6 +404,15 @@
     return readApiJson(response);
   }
 
+  async function putJson(path, payload) {
+    const response = await apiFetch(path, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return readApiJson(response);
+  }
+
   async function deleteJson(path, payload) {
     const response = await apiFetch(path, {
       method: 'DELETE',
@@ -468,124 +496,284 @@
     updateCallAvailability();
   }
 
-  function renderSessions() {
-    const current = currentSession();
-
-    if (current) {
-      const bits = [projectLabel(current.directory)];
-      if (current.updated) bits.push(relativeTime(current.updated));
-      if (current.busy) bits.push('working');
-      els.sessionTitle.textContent = current.title;
-      els.sessionMeta.textContent = bits.filter(Boolean).join(' \u00b7 ');
-    } else if (state.sessionsError) {
-      els.sessionTitle.textContent = 'Sessions unavailable';
-      els.sessionMeta.textContent = state.sessionsError;
-    } else if (!state.sessions.length) {
-      els.sessionTitle.textContent = 'No sessions found';
-      els.sessionMeta.textContent = 'Start a session in OpenCode, then refresh.';
-    } else {
-      els.sessionTitle.textContent = 'Choose a session';
-      els.sessionMeta.textContent = '';
-    }
-
-    els.sessionToggle.disabled = state.sessions.length === 0;
-    renderSessionList();
+  function statusLabel(status) {
+    if (status === 'doing') return 'In progress';
+    if (status === 'done') return 'Done';
+    return 'To do';
   }
 
-  function renderSessionList() {
-    els.sessionList.textContent = '';
+  function metaSpan(text, className, prefix) {
+    const span = document.createElement('span');
+    if (className) span.className = className;
+    if (prefix) {
+      const sep = document.createElement('span');
+      sep.className = 'sep';
+      sep.textContent = prefix;
+      span.append(sep, ` ${text}`);
+      return span;
+    }
+    span.textContent = text;
+    return span;
+  }
 
-    if (!state.sessions.length) {
+  function hydrateBoardSessions() {
+    if (!state.board) return;
+    for (const task of state.board.tasks()) {
+      if (task.orphaned) continue;
+      const existing = state.sessions.find((session) => session.id === task.id);
+      if (existing) {
+        existing.title = task.title || existing.title;
+        existing.directory = task.project || existing.directory;
+        existing.busy = Boolean(task.busy);
+        existing.updated = task.updatedAt || existing.updated;
+      } else {
+        state.sessions.push({
+          id: task.id,
+          title: task.title,
+          directory: task.project,
+          updated: task.updatedAt,
+          busy: Boolean(task.busy),
+          outcome: task.outcome || '',
+        });
+      }
+    }
+  }
+
+  function boardCard(task) {
+    const card = document.createElement('article');
+    card.className = 'board-card';
+    card.dataset.id = task.id;
+    card.tabIndex = 0;
+    card.setAttribute('role', 'button');
+    card.setAttribute('aria-label', `${task.title || 'Untitled'}, ${statusLabel(task.status)}`);
+    if (task.orphaned) card.classList.add('is-orphaned');
+    if (task.busy) card.classList.add('is-busy');
+    if (task.approvals) card.classList.add('needs-you');
+    if (task.id === state.focusId || task.id === state.currentId) card.classList.add('is-focused');
+
+    const head = document.createElement('div');
+    head.className = 'board-card-head';
+    const dot = document.createElement('span');
+    dot.className = 'board-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    const title = document.createElement('span');
+    title.className = 'board-card-title';
+    title.textContent = task.title || 'Untitled';
+    head.append(dot, title);
+
+    if (!task.orphaned) {
+      const menu = document.createElement('button');
+      menu.type = 'button';
+      menu.className = 'board-menu';
+      menu.dataset.menu = task.id;
+      menu.setAttribute('aria-label', 'Move this task');
+      menu.textContent = '\u22ef';
+      head.appendChild(menu);
+    }
+
+    const meta = document.createElement('div');
+    meta.className = 'board-card-meta';
+    const project = projectLabel(task.project);
+    if (project) meta.appendChild(metaSpan(project));
+    if (task.updatedAt) meta.appendChild(metaSpan(relativeTime(task.updatedAt), '', '\u00b7'));
+    if (task.busy) meta.appendChild(metaSpan('working', 'board-live', '\u00b7'));
+    if (task.approvals) {
+      meta.appendChild(
+        metaSpan(`${task.approvals} waiting`, 'board-needs', '\u00b7'),
+      );
+    }
+    if (task.orphaned) meta.appendChild(metaSpan('Archived or deleted', 'board-orphan', '\u00b7'));
+    card.append(head, meta);
+
+    if (task.note) {
+      const note = document.createElement('p');
+      note.className = 'board-note';
+      note.textContent = task.note;
+      card.appendChild(note);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'board-actions';
+    actions.hidden = true;
+    for (const [status, label] of [
+      ['todo', 'To do'],
+      ['doing', 'In progress'],
+      ['done', 'Done'],
+    ]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.move = task.id;
+      button.dataset.status = status;
+      button.textContent = label;
+      if (status === task.status) button.classList.add('is-current');
+      actions.appendChild(button);
+    }
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'is-remove';
+    remove.dataset.remove = task.id;
+    remove.textContent = 'Remove';
+    actions.appendChild(remove);
+    card.appendChild(actions);
+
+    return card;
+  }
+
+  function renderBoardFocus() {
+    if (!els.boardFocus) return;
+    const id = state.focusId || state.currentId;
+    const task = state.board ? state.board.byId(id) : null;
+    const session = state.sessions.find((row) => row.id === id) || null;
+    if (task) {
+      els.boardFocus.textContent = `Talking about: ${task.title || 'Untitled'}`;
+    } else if (session) {
+      els.boardFocus.textContent = `Talking about: ${session.title} (not on the board)`;
+    } else {
+      els.boardFocus.textContent = 'No task in focus';
+    }
+  }
+
+  function renderUntracked() {
+    if (!els.boardUntracked || !state.board) return;
+    const items = state.board
+      .untracked()
+      .filter((item) => item.title && !/^ses[_-]/i.test(item.title));
+    if (els.countOther) els.countOther.textContent = `(${items.length})`;
+    els.boardUntracked.textContent = '';
+
+    if (!items.length) {
       const empty = document.createElement('p');
-      empty.className = 'session-empty';
-      empty.textContent = state.sessionsError || 'No recent sessions.';
-      els.sessionList.appendChild(empty);
+      empty.className = 'board-empty';
+      empty.textContent = 'Every recent session is on the board.';
+      els.boardUntracked.appendChild(empty);
       return;
     }
 
-    for (const session of state.sessions) {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'session-row';
-      row.setAttribute('role', 'option');
-      row.setAttribute('aria-selected', String(session.id === state.currentId));
+    for (const item of items) {
+      const row = document.createElement('div');
+      row.className = 'board-other-row';
 
-      const main = document.createElement('span');
-      main.className = 'session-row-main';
-
+      const copy = document.createElement('div');
+      copy.className = 'board-other-copy';
       const title = document.createElement('span');
-      title.className = 'session-row-title';
-      title.textContent = session.title;
-
+      title.className = 'board-other-title';
+      title.textContent = item.title || 'Untitled';
       const meta = document.createElement('span');
-      meta.className = 'session-row-meta';
+      meta.className = 'board-other-meta';
+      const project = projectLabel(item.project);
+      meta.textContent = [project, item.busy ? 'working' : relativeTime(item.updated)]
+        .filter(Boolean)
+        .join(' \u00b7 ');
+      copy.append(title, meta);
 
-      const project = document.createElement('span');
-      project.textContent = projectLabel(session.directory);
-      meta.appendChild(project);
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'board-add';
+      add.dataset.add = item.id;
+      add.textContent = 'Add';
 
-      if (session.updated) {
-        const sep = document.createElement('span');
-        sep.className = 'sep';
-        sep.textContent = '\u00b7';
-        meta.appendChild(sep);
-
-        const when = document.createElement('span');
-        when.textContent = relativeTime(session.updated);
-        meta.appendChild(when);
-      }
-
-      if (session.busy) {
-        const sep = document.createElement('span');
-        sep.className = 'sep';
-        sep.textContent = '\u00b7';
-        meta.appendChild(sep);
-
-        const busy = document.createElement('span');
-        busy.textContent = 'working';
-        meta.appendChild(busy);
-      }
-
-      main.append(title, meta);
-
-      const check = document.createElement('span');
-      check.className = 'session-row-check';
-      check.setAttribute('aria-hidden', 'true');
-      check.textContent = '\u2713';
-
-      row.append(main, check);
-      row.addEventListener('click', () => selectSession(session.id));
-      els.sessionList.appendChild(row);
+      row.append(copy, add);
+      els.boardUntracked.appendChild(row);
     }
   }
 
-  function closeSessionList() {
-    els.sessionList.hidden = true;
-    els.sessionToggle.setAttribute('aria-expanded', 'false');
+  function renderBoard() {
+    if (!els.boardColumns) return;
+    const tasks = state.board ? state.board.tasks() : [];
+    const columns = [
+      ['doing', 'In progress'],
+      ['todo', 'To do'],
+      ['done', 'Done'],
+    ];
+
+    els.boardColumns.textContent = '';
+    for (const [status, label] of columns) {
+      const column = document.createElement('section');
+      column.className = 'board-column';
+      column.dataset.status = status;
+
+      const heading = document.createElement('h3');
+      heading.textContent = label;
+
+      const list = document.createElement('div');
+      list.className = 'board-list';
+
+      const group = tasks
+        .filter((task) => task.status === status)
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      if (!group.length) {
+        const empty = document.createElement('p');
+        empty.className = 'board-empty';
+        empty.textContent =
+          status === 'doing'
+            ? 'Nothing in progress.'
+            : status === 'todo'
+              ? 'Nothing queued.'
+              : 'Nothing done yet.';
+        list.appendChild(empty);
+      } else {
+        for (const task of group) list.appendChild(boardCard(task));
+      }
+
+      column.append(heading, list);
+      els.boardColumns.appendChild(column);
+    }
+
+    els.boardColumns.dataset.tab = state.boardTab;
+    const counts = { todo: 0, doing: 0, done: 0 };
+    for (const task of tasks) {
+      if (!task.orphaned && counts[task.status] !== undefined) counts[task.status] += 1;
+    }
+    if (els.countTodo) els.countTodo.textContent = String(counts.todo);
+    if (els.countDoing) els.countDoing.textContent = String(counts.doing);
+    if (els.countDone) els.countDone.textContent = String(counts.done);
+    for (const button of els.boardTabs.querySelectorAll('[data-tab]')) {
+      const active = button.dataset.tab === state.boardTab;
+      button.setAttribute('aria-selected', String(active));
+      button.tabIndex = active ? 0 : -1;
+    }
+    if (els.boardOther) {
+      if (!tasks.length) els.boardOther.open = true;
+    }
+
+    renderBoardFocus();
+    renderUntracked();
   }
 
-  function toggleSessionList() {
-    if (els.sessionToggle.disabled) return;
-    const opening = els.sessionList.hidden;
-    els.sessionList.hidden = !opening;
-    els.sessionToggle.setAttribute('aria-expanded', String(opening));
+  async function moveBoardTask(id, status) {
+    if (!state.board) return;
+    try {
+      if (status === 'remove') await state.board.remove(id);
+      else await state.board.setStatus(id, status, { source: 'web' });
+      renderBoard();
+    } catch (error) {
+      showError(error instanceof AppError ? error.message : 'Could not update the board.');
+    }
   }
 
   function selectSession(id) {
-    if (!state.sessions.some((session) => session.id === id)) return;
+    if (!state.sessions.some((session) => session.id === id)) {
+      const task = state.board ? state.board.byId(id) : null;
+      if (!task) return;
+      state.sessions.push({
+        id,
+        title: task.title,
+        directory: task.project,
+        updated: task.updatedAt,
+        busy: Boolean(task.busy),
+        outcome: task.outcome || '',
+      });
+    }
     state.currentId = id;
     state.focusId = id;
     safeStorageSet('opencode-voice.session', id);
-    closeSessionList();
-    renderSessions();
+    renderBoard();
     updateCallAvailability();
     updateDelegatorContext();
   }
 
 
   async function loadSessions() {
-    els.refreshSessions.disabled = true;
-
     try {
       const body = await getJson('/api/session?limit=30&order=desc&parentID=null&archived=false');
       const rows = body && Array.isArray(body.data) ? body.data : [];
@@ -607,8 +795,8 @@
         state.currentId = null;
       }
     } finally {
-      els.refreshSessions.disabled = false;
-      renderSessions();
+      hydrateBoardSessions();
+      renderBoard();
       updateCallAvailability();
     }
   }
@@ -957,8 +1145,12 @@
     return parts.length ? `\nPending notices: ${parts.join('; ')}. Call status before answering.` : '';
   }
 
+  function boardLine() {
+    return state.board ? `\n${state.board.digest()}` : '';
+  }
+
   function delegatorInstructions(session, tail) {
-    return `${DELEGATOR_INSTRUCTIONS}\nViewed session: ${JSON.stringify({
+    return `${DELEGATOR_INSTRUCTIONS}${boardLine()}\nViewed session: ${JSON.stringify({
       title: session.title,
     })}${pendingNoticesLine()}\nRecent voice conversation:\n${tail}`;
   }
@@ -1255,9 +1447,35 @@
 
 
   function grokInstructions(session) {
-    return `${GROK_INSTRUCTIONS}\nViewed session: ${JSON.stringify({
+    return `${GROK_INSTRUCTIONS}${boardLine()}\nViewed session: ${JSON.stringify({
       title: session.title,
     })}\nRecent voice conversation:\n${conversationTail()}`;
+  }
+
+  function scheduleInstructionRefresh() {
+    if (!state.connected) return;
+    if (instructionTimer) window.clearTimeout(instructionTimer);
+    instructionTimer = window.setTimeout(() => {
+      instructionTimer = null;
+      if (!state.connected) return;
+      if (selectedTransport() === 'websocket') {
+        if (
+          state.grokResponseActive ||
+          state.grokCalls.length ||
+          state.toolAbort ||
+          state.noticeInFlight
+        ) {
+          scheduleInstructionRefresh();
+          return;
+        }
+        const session = currentSession();
+        if (session && state.ws && state.ws.readyState === WebSocket.OPEN) {
+          state.ws.send(JSON.stringify(buildGrokSessionUpdate(session)));
+        }
+        return;
+      }
+      updateDelegatorContext();
+    }, 2000);
   }
 
   function buildGrokSessionUpdate(session) {
@@ -2082,7 +2300,9 @@
   }
 
   function ensureToolState() {
-    if (!window.VoiceCore) return { refs: null, resolver: null, notifier: null };
+    if (!window.VoiceCore) {
+      return { refs: null, resolver: null, notifier: null, board: null };
+    }
     if (!state.refs) state.refs = new window.VoiceCore.Refs();
     if (!state.resolver) {
       state.resolver = window.VoiceCore.createResolver({
@@ -2094,7 +2314,26 @@
     if (!state.notifier && window.VoiceNotifier) {
       state.notifier = window.VoiceNotifier.create({ get: getJson });
     }
-    return { refs: state.refs, resolver: state.resolver, notifier: state.notifier };
+    if (!state.board && window.VoiceBoard) {
+      state.board = window.VoiceBoard.create({
+        get: getJson,
+        post: postJson,
+        patch: patchJson,
+        put: putJson,
+        del: deleteJson,
+      });
+      state.boardUnsub = state.board.subscribe(() => {
+        hydrateBoardSessions();
+        renderBoard();
+        scheduleInstructionRefresh();
+      });
+    }
+    return {
+      refs: state.refs,
+      resolver: state.resolver,
+      notifier: state.notifier,
+      board: state.board,
+    };
   }
 
   function announcementMode() {
@@ -2135,20 +2374,32 @@
   }
 
   function toolEnv(signal) {
-    const { refs, resolver, notifier } = ensureToolState();
+    const { refs, resolver, notifier, board } = ensureToolState();
     return {
       get: getJson,
       post: postJson,
       del: deleteJson,
       patch: patchJson,
+      put: putJson,
       sessions: () => state.sessions,
+      board,
       addSession: (session) => {
         if (!session || typeof session.id !== 'string' || !session.id) return;
-        const normalized = normalizeSession(session);
+        const normalized =
+          session.location || session.time
+            ? normalizeSession(session)
+            : {
+                id: session.id,
+                title: session.title || 'Untitled',
+                directory: session.directory || session.project || '',
+                updated: Number(session.updated) || 0,
+                busy: Boolean(session.busy),
+                outcome: typeof session.outcome === 'string' ? session.outcome : '',
+              };
         const index = state.sessions.findIndex((row) => row.id === normalized.id);
         if (index >= 0) state.sessions[index] = { ...state.sessions[index], ...normalized };
         else state.sessions.unshift(normalized);
-        renderSessions();
+        renderBoard();
       },
       currentId: () => state.currentId,
       focusId: () => state.focusId || state.currentId,
@@ -2157,7 +2408,7 @@
         state.focusId = id;
         state.currentId = id;
         safeStorageSet('opencode-voice.session', id);
-        renderSessions();
+        renderBoard();
       },
       refs,
       resolver,
@@ -2202,7 +2453,12 @@
       }
     }
 
-    const modules = [window.VoiceToolsObserve, window.VoiceToolsControl, window.VoiceToolsAction];
+    const modules = [
+      window.VoiceToolsObserve,
+      window.VoiceToolsControl,
+      window.VoiceToolsAction,
+      window.VoiceToolsBoard,
+    ];
     const env = toolEnv(state.toolAbort ? state.toolAbort.signal : undefined);
     state.toolReadOnly = READ_ONLY_TOOLS.has(call.name);
 
@@ -2334,16 +2590,105 @@
   }
 
 
+  async function refreshBoardNow(options = {}) {
+    if (!state.board) return;
+    const quiet = options.quiet === true;
+    if (!quiet && els.refreshBoard) els.refreshBoard.disabled = true;
+    try {
+      await state.board.load();
+      hydrateBoardSessions();
+      const warning = state.board.warning();
+      if (warning) {
+        state.board.clearWarning();
+        showError(
+          warning === 'board_restored'
+            ? 'The board file was damaged, so I restored the last backup.'
+            : 'The board file was damaged, so I started a new board.',
+        );
+      }
+      renderBoard();
+    } catch {
+      if (!quiet) showError('Could not reach the board right now.');
+    } finally {
+      if (!quiet && els.refreshBoard) els.refreshBoard.disabled = false;
+    }
+  }
+
+  function startBoardPolling() {
+    if (state.boardTimer) return;
+    state.boardTimer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void refreshBoardNow({ quiet: true });
+    }, 5000);
+  }
+
   function init() {
     ensureToolState();
     resetTranscript();
-    renderSessions();
+    const storedTab = safeStorageGet('opencode-voice.boardTab');
+    if (storedTab === 'todo' || storedTab === 'doing' || storedTab === 'done') {
+      state.boardTab = storedTab;
+    }
+    renderBoard();
     renderCallUi();
     setStatus('idle', 'Idle');
 
     els.dismissError.addEventListener('click', clearError);
-    els.refreshSessions.addEventListener('click', () => void loadSessions());
-    els.sessionToggle.addEventListener('click', toggleSessionList);
+    els.refreshBoard.addEventListener('click', () => void refreshBoardNow());
+
+    els.boardTabs.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-tab]');
+      if (!button) return;
+      state.boardTab = button.dataset.tab;
+      safeStorageSet('opencode-voice.boardTab', state.boardTab);
+      renderBoard();
+    });
+
+    els.boardColumns.addEventListener('click', (event) => {
+      const move = event.target.closest('[data-move]');
+      if (move) {
+        event.stopPropagation();
+        void moveBoardTask(move.dataset.move, move.dataset.status);
+        return;
+      }
+      const remove = event.target.closest('[data-remove]');
+      if (remove) {
+        event.stopPropagation();
+        void moveBoardTask(remove.dataset.remove, 'remove');
+        return;
+      }
+      const menu = event.target.closest('[data-menu]');
+      if (menu) {
+        event.stopPropagation();
+        const card = menu.closest('.board-card');
+        const actions = card ? card.querySelector('.board-actions') : null;
+        if (actions) actions.hidden = !actions.hidden;
+        return;
+      }
+      const card = event.target.closest('.board-card');
+      if (card && card.dataset.id) selectSession(card.dataset.id);
+    });
+
+    els.boardColumns.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      if (event.target.closest('button')) return;
+      const card = event.target.closest('.board-card');
+      if (!card || !card.dataset.id) return;
+      event.preventDefault();
+      selectSession(card.dataset.id);
+    });
+
+    els.boardUntracked.addEventListener('click', (event) => {
+      const add = event.target.closest('[data-add]');
+      if (!add || !state.board) return;
+      add.disabled = true;
+      state.board
+        .add(add.dataset.add)
+        .then(() => renderBoard())
+        .catch(() => {
+          add.disabled = false;
+        });
+    });
 
     els.callButton.addEventListener('click', () => {
       if (state.calling || state.connected) void endCall();
@@ -2357,21 +2702,17 @@
 
     els.audioGateButton.addEventListener('click', () => void unlockFromGate());
 
-    document.addEventListener('click', (event) => {
-      if (els.sessionList.hidden) return;
-      if (els.sessionList.contains(event.target) || els.sessionToggle.contains(event.target)) return;
-      closeSessionList();
-    });
-
-    document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') closeSessionList();
-    });
-
     window.addEventListener('pagehide', () => {
       if (state.calling || state.connected) void endCall();
     });
 
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') void refreshBoardNow({ quiet: true });
+    });
+
+    startBoardPolling();
     void loadSessions();
+    void refreshBoardNow({ quiet: true });
     void loadVoiceModels();
   }
 

@@ -17,17 +17,20 @@ local proxy that adds HTTP Basic auth server-side.
 
 ## What it does
 
-- Lists the 20 most recent top-level OpenCode sessions and lets you pick the one the
-  voice assistant should work with.
+- Shows a persistent task board with **To do**, **In progress**, and **Done** columns. Each
+  card is an OpenCode session, keyed by session id, and survives page reloads and calls.
+  The board is stored by the local proxy, so the phone and desktop see the same state.
 - Starts a Grok Voice call when the server has an xAI subscription credential, otherwise
   falls back to GPT-Live.
-- Gives the model 19 tools in two tiers. Both engines get the core set; the GPT-Live
+- Gives the model 20 tools in two tiers. Both engines get the core set; the GPT-Live
   delegator also gets the extended set.
-  - **Core:** `find_sessions`, `status`, `read_reply`, `send_message`, `interrupt`,
-    `answer_permission`, `answer_form`, `web_search`, `end_call`
-  - **Extended:** `new_session`, `run_command`, `list_options`, `summarize_changes`,
-    `ask_session`, `wait_for`, `set_agent_model`, `rename_session`, `compact_session`,
-    `set_announcements`
+  - **Core:** `status`, `board`, `move_task`, `new_session`, `read_reply`, `send_message`,
+    `interrupt`, `answer_permission`, `answer_form`, `web_search`, `end_call`
+  - **Extended:** `run_command`, `list_options`, `summarize_changes`, `ask_session`,
+    `wait_for`, `set_agent_model`, `rename_session`, `compact_session`, `set_announcements`
+- Moves a card from to do to in progress on the first message or command, and reopens a
+  done card when new work is sent. It never marks anything done on its own: a finished
+  session is not a finished task.
 - Speaks up during the call when a session needs approval, asks a question, or finishes.
   A read-only watcher follows `/api/event` and reconciles against the REST API; it never
   approves or answers on its own.
@@ -48,9 +51,11 @@ keep the stored access token current. The OAuth token never leaves the server.
 | `public/index.html` | App shell |
 | `public/app.js` | WebRTC + WebSocket transports, voice event loops, tools, UI |
 | `public/voice-core.js` | Speech helpers, ref table, session resolver |
-| `public/tools-observe.js` | Session discovery, status, replies, diffs, waits |
+| `public/board.js` | Task board client: fetch, cache, digest, mutations |
+| `public/tools-observe.js` | Status, replies, diffs, options, waits |
 | `public/tools-control.js` | Sending work, interrupts, session lifecycle |
 | `public/tools-action.js` | Approvals, forms, web search, call control |
+| `public/tools-board.js` | Board reads and explicit moves |
 | `public/notifier.js` | SSE watcher and notice queue (read-only) |
 | `public/style.css` | Mobile-first styling |
 | `docs/MODULES.md` | Internal module contracts |
@@ -105,6 +110,7 @@ local `DEPLOYMENT.local.md`; it is gitignored.
 | `OPENCODE_SERVICE_FILE` | `~/.config/opencode/service.json` | Where to read `{ "password": ... }`. |
 | `OPENCODE_DB` | `~/.local/share/opencode/opencode.db` | OpenCode database with the xAI OAuth credential. |
 | `EXA_KEY_FILE` | `~/.config/opencode/exa-api-key` | Exa API key for the `web_search` tool. Unreadable or empty hides the tool. |
+| `BOARD_FILE` | `~/.local/share/opencode-voice/board.json` | Task board store. Written atomically with a `.bak` copy. |
 
 Precedence for the password: `OPENCODE_SERVER_PASSWORD`, then
 `OPENCODE_SERVICE_PASSWORD`, then `service.json`.
@@ -324,7 +330,13 @@ starting a session turn.
   `[notice]` conversation item.
 - Voice approval is limited to `once` or `reject`; `always` must be set at the desk.
 - Form fields of type `external` cannot be answered by voice.
-- The selected session is client-side state; choosing another session during a call sends
+- The board holds one card per top-level session. Child sessions are rejected, and there
+  are no subtasks, due dates, priorities, or drag-to-reorder.
+- A card is removed only by an explicit move; archiving or deleting the session leaves an
+  "Archived or deleted" card until you remove it.
+- The board file is local to the proxy. A corrupt file is quarantined and the `.bak` copy is
+  restored; if both are unreadable, the board starts empty.
+- The focused session is client-side state; choosing another card during a call sends
   updated instructions to the model.
 - A dropped WebRTC or WebSocket connection, or a failed/cancelled response, ends the call
   cleanly with an error.

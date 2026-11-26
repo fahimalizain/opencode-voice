@@ -4,15 +4,19 @@ import vm from 'node:vm';
 
 const FILES = [
   'public/voice-core.js',
+  'public/board.js',
   'public/tools-observe.js',
   'public/tools-control.js',
   'public/tools-action.js',
+  'public/tools-board.js',
   'public/notifier.js',
 ];
 
 const REQUIRED_CORE = [
   'status',
-  'find_sessions',
+  'board',
+  'move_task',
+  'new_session',
   'send_message',
   'read_reply',
   'interrupt',
@@ -44,8 +48,14 @@ for (const file of FILES) {
   vm.runInContext(readFileSync(file, 'utf8'), sandbox, { filename: file });
 }
 
-const { VoiceCore, VoiceToolsObserve, VoiceToolsControl, VoiceToolsAction, VoiceNotifier } =
-  sandbox.window;
+const {
+  VoiceCore,
+  VoiceToolsObserve,
+  VoiceToolsControl,
+  VoiceToolsAction,
+  VoiceToolsBoard,
+  VoiceNotifier,
+} = sandbox.window;
 
 assert.ok(VoiceCore, 'voice-core.js did not expose window.VoiceCore');
 for (const name of ['ok', 'fail', 'speakList', 'sentenceTrim', 'createResolver']) {
@@ -56,6 +66,7 @@ const modules = [
   ['observe', VoiceToolsObserve],
   ['control', VoiceToolsControl],
   ['action', VoiceToolsAction],
+  ['board', VoiceToolsBoard],
 ];
 assert.ok(VoiceNotifier && typeof VoiceNotifier.create === 'function', 'notifier.create missing');
 
@@ -82,9 +93,12 @@ for (const [label, module] of modules) {
 
 for (const name of REQUIRED_CORE) {
   assert.ok(seen.has(name), `required core tool missing: ${name}`);
-  const definition = [...VoiceToolsObserve.definitions(), ...VoiceToolsControl.definitions(), ...VoiceToolsAction.definitions()].find(
-    (item) => item.name === name,
-  );
+  const definition = [
+    ...VoiceToolsObserve.definitions(),
+    ...VoiceToolsControl.definitions(),
+    ...VoiceToolsAction.definitions(),
+    ...VoiceToolsBoard.definitions(),
+  ].find((item) => item.name === name);
   assert.equal(definition.tier, 'core', `${name} must be tier core`);
 }
 
@@ -146,6 +160,53 @@ assert.ok(!('parentID' in scrubbed.nested), 'scrub must drop parentID');
 assert.equal(JSON.stringify(scrubbed.refs), '["s1","p2"]', 'scrub must reduce refs to tokens');
 assert.ok(!/ses_|msg_|per_/.test(JSON.stringify(scrubbed)), 'scrub must redact ID-shaped values');
 assert.ok(scrubbed.choices[0].ref === 'p1', 'scrub must keep token choices');
+
+const boardTasks = [
+  { id: 'ses_auth1', title: 'Auth refactor', project: '/p/api', status: 'doing', busy: true, orphaned: false, pending: '', updatedAt: Date.now(), approvals: 1 },
+  { id: 'ses_auth2', title: 'Auth docs', project: '/p/web', status: 'todo', busy: false, orphaned: false, pending: 'Update the README', updatedAt: Date.now() - 60_000, approvals: 0 },
+  { id: 'ses_test', title: 'Flaky test', project: '/p/api', status: 'done', busy: false, orphaned: false, pending: '', updatedAt: Date.now() - 120_000, approvals: 0 },
+];
+const boardCalls = [];
+const boardMock = {
+  tasks: () => boardTasks.slice(),
+  liveTasks: () => boardTasks.filter((task) => !task.orphaned),
+  untracked: () => [],
+  byId: (id) => boardTasks.find((task) => task.id === id) || null,
+  counts: () => ({ todo: 1, doing: 1, done: 1 }),
+  digest: () => 'Board: in progress: Auth refactor (working); to do: Auth docs; done 1.',
+  add: async (id, options) => boardCalls.push(['add', id, options]),
+  remove: async (id) => boardCalls.push(['remove', id]),
+  setStatus: async (id, status, options) => boardCalls.push(['status', id, status, options]),
+  setPending: async (id, value) => boardCalls.push(['pending', id, value]),
+};
+const boardEnv = {
+  board: boardMock,
+  refs,
+  resolver,
+  post: async (path, body) => {
+    boardCalls.push(['post', path, body]);
+    return {};
+  },
+};
+
+const boardRead = await VoiceToolsBoard.run('board', {}, boardEnv);
+assert.ok(boardRead.ok && /In progress/.test(boardRead.say), 'board should summarize columns');
+assert.ok(boardRead.say.length <= 350, 'board say exceeded its budget');
+
+const moved = await VoiceToolsBoard.run(
+  'move_task',
+  { session: 'auth docs', status: 'doing' },
+  boardEnv,
+);
+assert.ok(moved.ok, 'move_task should succeed');
+assert.ok(
+  boardCalls.some(([kind, id, status]) => kind === 'status' && id === 'ses_auth2' && status === 'doing'),
+  'move_task must patch the card',
+);
+assert.ok(
+  boardCalls.some(([kind]) => kind === 'post'),
+  'move_task must release a held task',
+);
 
 console.log(`smoke ok: ${seen.size} tools across ${modules.length} modules`);
 for (const [name, label] of seen) console.log(`  ${name.padEnd(22)} ${label}`);

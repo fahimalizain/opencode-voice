@@ -41,6 +41,23 @@ const EXA_RECENCY_DAYS = new Map([
   ['year', 365],
 ]);
 
+const BOARD_FILE =
+  process.env.BOARD_FILE ||
+  path.join(
+    process.env.XDG_DATA_HOME || path.join(process.env.HOME || '', '.local', 'share'),
+    'opencode-voice',
+    'board.json',
+  );
+const BOARD_LIMIT = 200;
+const BOARD_BODY_LIMIT = 4 * 1024;
+const BOARD_STATUSES = new Set(['todo', 'doing', 'done']);
+const BOARD_SOURCES = new Set(['voice', 'web', 'auto']);
+const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+let board = { version: 1, rev: 0, tasks: {} };
+let boardWarning = '';
+let boardQueue = Promise.resolve();
+
 const exaHits = [];
 let exaFlight = Promise.resolve();
 
@@ -393,8 +410,354 @@ function shapeExaResults(data, limit) {
   return shaped;
 }
 
-async function handleExaSearch(req, res) {
-  if (req.method !== 'POST') {
+function cleanText(value, max) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function normalizeBoardTask(task) {
+  const now = Date.now();
+  return {
+    status: BOARD_STATUSES.has(task.status) ? task.status : 'todo',
+    note: cleanText(task.note, 120),
+    pending: cleanText(task.pending, 500),
+    title: cleanText(task.title, 120),
+    project: cleanText(task.project, 160),
+    createdAt: Number(task.createdAt) || now,
+    updatedAt: Number(task.updatedAt) || now,
+    movedBy: BOARD_SOURCES.has(task.movedBy) ? task.movedBy : 'web',
+  };
+}
+
+function readBoardFile(file) {
+  const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!parsed || parsed.version !== 1 || !parsed.tasks || typeof parsed.tasks !== 'object') {
+    throw new Error('Unexpected board shape');
+  }
+  const tasks = {};
+  for (const [id, task] of Object.entries(parsed.tasks)) {
+    if (!SESSION_ID.test(id) || !task || typeof task !== 'object') continue;
+    tasks[id] = normalizeBoardTask(task);
+  }
+  return { version: 1, rev: Number.isFinite(parsed.rev) ? parsed.rev : 0, tasks };
+}
+
+function loadBoard() {
+  try {
+    board = readBoardFile(BOARD_FILE);
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    try {
+      fs.renameSync(BOARD_FILE, `${BOARD_FILE}.corrupt-${Date.now()}`);
+    } catch {
+    }
+    try {
+      board = readBoardFile(`${BOARD_FILE}.bak`);
+      boardWarning = 'board_restored';
+    } catch {
+      board = { version: 1, rev: 0, tasks: {} };
+      boardWarning = 'board_reset';
+    }
+  }
+}
+
+async function persistBoard() {
+  const dir = path.dirname(BOARD_FILE);
+  await fsp.mkdir(dir, { recursive: true });
+  try {
+    await fsp.copyFile(BOARD_FILE, `${BOARD_FILE}.bak`);
+  } catch {
+  }
+  const temp = `${BOARD_FILE}.${process.pid}.tmp`;
+  await fsp.writeFile(temp, JSON.stringify(board, null, 2));
+  await fsp.rename(temp, BOARD_FILE);
+}
+
+function mutateBoard(fn) {
+  const run = boardQueue.then(async () => {
+    const result = fn();
+    board.rev += 1;
+    await persistBoard();
+    return result;
+  });
+  boardQueue = run.then(
+    () => {},
+    () => {},
+  );
+  return run;
+}
+
+async function opencodeJson(pathname, options = {}) {
+  const response = await fetch(new URL(pathname, UPSTREAM), {
+    method: options.method || 'GET',
+    headers: {
+      authorization: AUTHORIZATION,
+      accept: 'application/json',
+      ...(options.body === undefined ? {} : { 'content-type': 'application/json' }),
+    },
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    signal: AbortSignal.timeout(options.timeout || 2500),
+  });
+  if (!response.ok) {
+    const error = new Error(`opencode ${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
+  return response.json();
+}
+
+function sessionBusy(row, activeIds) {
+  if (!row) return false;
+  if (activeIds.has(row.id)) return true;
+  const time = row.time || {};
+  return Boolean(time.busy && (!time.idle || time.busy > time.idle));
+}
+
+function sessionProject(row) {
+  return row && row.location && typeof row.location.directory === 'string'
+    ? row.location.directory
+    : '';
+}
+
+async function boardSnapshot() {
+  let sessionsRes;
+  let activeRes;
+  let permissionsRes;
+  try {
+    [sessionsRes, activeRes, permissionsRes] = await Promise.all([
+      opencodeJson('/api/session?limit=100&order=desc&parentID=null&archived=false'),
+      opencodeJson('/api/session/active'),
+      opencodeJson('/api/permission/request'),
+    ]);
+  } catch {
+    return { rev: board.rev, live: false, tasks: storedTasks(), untracked: [] };
+  }
+
+  const rows = Array.isArray(sessionsRes.data) ? sessionsRes.data : [];
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const activeIds = new Set(Object.keys(activeRes.data || {}));
+  const permissions = Array.isArray(permissionsRes.data) ? permissionsRes.data : [];
+  const approvals = new Map();
+  for (const request of permissions) {
+    if (!request || typeof request.sessionID !== 'string') continue;
+    approvals.set(request.sessionID, (approvals.get(request.sessionID) || 0) + 1);
+  }
+
+  const missing = Object.keys(board.tasks)
+    .filter((id) => !byId.has(id))
+    .slice(0, 20);
+  const fetched = await Promise.all(
+    missing.map(async (id) => {
+      try {
+        const body = await opencodeJson(`/api/session/${encodeURIComponent(id)}`);
+        return [id, body.data || null];
+      } catch {
+        return [id, null];
+      }
+    }),
+  );
+  for (const [id, row] of fetched) {
+    if (row) byId.set(id, row);
+  }
+
+  let changed = false;
+  const tasks = [];
+  for (const [id, task] of Object.entries(board.tasks)) {
+    const row = byId.get(id) || null;
+    if (row && task.status === 'todo' && sessionBusy(row, activeIds)) {
+      task.status = 'doing';
+      task.movedBy = 'auto';
+      task.updatedAt = Date.now();
+      changed = true;
+    }
+    tasks.push({
+      id,
+      status: task.status,
+      note: task.note,
+      pending: task.pending,
+      title: (row && typeof row.title === 'string' && row.title) || task.title || 'Untitled',
+      project: sessionProject(row) || task.project,
+      busy: sessionBusy(row, activeIds),
+      outcome: row && typeof row.outcome === 'string' ? row.outcome : '',
+      orphaned: !row,
+      approvals: approvals.get(id) || 0,
+      createdAt: task.createdAt,
+      updatedAt: task.updatedAt,
+      movedBy: task.movedBy,
+    });
+  }
+  if (changed) {
+    try {
+      await mutateBoard(() => {});
+    } catch {
+    }
+  }
+
+  const untracked = rows
+    .filter((row) => !board.tasks[row.id])
+    .slice(0, 10)
+    .map((row) => ({
+      id: row.id,
+      title: typeof row.title === 'string' ? row.title : row.id,
+      project: sessionProject(row),
+      busy: sessionBusy(row, activeIds),
+      updated: Number(row.time && row.time.updated) || 0,
+    }));
+
+  return { rev: board.rev, live: true, tasks, untracked };
+}
+
+function storedTasks() {
+  return Object.entries(board.tasks).map(([id, task]) => ({
+    id,
+    ...task,
+    title: task.title || 'Untitled',
+    busy: false,
+    outcome: '',
+    orphaned: false,
+    approvals: 0,
+  }));
+}
+
+async function readBoardBody(req) {
+  const raw = await readRequestBody(req, BOARD_BODY_LIMIT);
+  const body = JSON.parse(raw.toString('utf8') || '{}');
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Bad body');
+  return body;
+}
+
+async function handleBoard(req, res, id) {
+  if (!id) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.setHeader('allow', 'GET, HEAD');
+      req.resume();
+      sendJson(res, 405, { error: 'Method not allowed' });
+      return;
+    }
+
+    let snapshot;
+    try {
+      snapshot = await boardSnapshot();
+    } catch {
+      snapshot = { rev: board.rev, live: false, tasks: storedTasks(), untracked: [] };
+    }
+    const etag = `"${snapshot.rev}"`;
+    res.setHeader('etag', etag);
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, { etag });
+      res.end();
+      return;
+    }
+    const payload = { ...snapshot };
+    if (boardWarning) {
+      payload.warning = boardWarning;
+      boardWarning = '';
+    }
+    sendJson(res, 200, payload);
+    return;
+  }
+
+  if (!SESSION_ID.test(id)) {
+    req.resume();
+    sendJson(res, 400, { error: 'Invalid session id' });
+    return;
+  }
+
+  if (req.method === 'DELETE') {
+    req.resume();
+    if (!board.tasks[id]) {
+      res.writeHead(204, { 'cache-control': 'no-store' });
+      res.end();
+      return;
+    }
+    await mutateBoard(() => {
+      delete board.tasks[id];
+    });
+    sendJson(res, 200, { rev: board.rev, removed: true });
+    return;
+  }
+
+  if (req.method !== 'PUT' && req.method !== 'PATCH') {
+    res.setHeader('allow', 'GET, PUT, PATCH, DELETE');
+    req.resume();
+    sendJson(res, 405, { error: 'Method not allowed' });
+    return;
+  }
+
+  let body;
+  try {
+    body = await readBoardBody(req);
+  } catch {
+    sendJson(res, 400, { error: 'Invalid request' });
+    return;
+  }
+
+  if (body.status !== undefined && !BOARD_STATUSES.has(body.status)) {
+    sendJson(res, 400, { error: 'Invalid status' });
+    return;
+  }
+
+  if (req.method === 'PUT') {
+    if (board.tasks[id]) {
+      sendJson(res, 200, { rev: board.rev, task: { id, ...board.tasks[id] } });
+      return;
+    }
+    if (Object.keys(board.tasks).length >= BOARD_LIMIT) {
+      sendJson(res, 507, { error: 'Board is full' });
+      return;
+    }
+
+    let row;
+    try {
+      row = (await opencodeJson(`/api/session/${encodeURIComponent(id)}`)).data;
+    } catch (error) {
+      sendJson(res, error.status === 404 ? 404 : 502, { error: 'Unknown session' });
+      return;
+    }
+    if (row && row.parentID) {
+      sendJson(res, 422, { error: 'Child sessions cannot be tracked' });
+      return;
+    }
+
+    const now = Date.now();
+    const task = normalizeBoardTask({
+      status: body.status === 'doing' || sessionBusy(row, new Set()) ? 'doing' : 'todo',
+      note: body.note,
+      title: row && row.title,
+      project: sessionProject(row),
+      createdAt: now,
+      updatedAt: now,
+      movedBy: 'web',
+    });
+    await mutateBoard(() => {
+      board.tasks[id] = task;
+    });
+    sendJson(res, 200, { rev: board.rev, task: { id, ...task } });
+    return;
+  }
+
+  const current = board.tasks[id];
+  if (!current) {
+    sendJson(res, 404, { error: 'Not on the board' });
+    return;
+  }
+  if (body.ifStatus !== undefined && body.ifStatus !== current.status) {
+    sendJson(res, 409, { rev: board.rev, task: { id, ...current } });
+    return;
+  }
+
+  await mutateBoard(() => {
+    if (body.status !== undefined) current.status = body.status;
+    if (body.note !== undefined) current.note = cleanText(body.note, 120);
+    if (body.pending !== undefined) current.pending = cleanText(body.pending, 500);
+    if (body.title !== undefined && !current.title) current.title = cleanText(body.title, 120);
+    current.movedBy = BOARD_SOURCES.has(body.source) ? body.source : 'voice';
+    current.updatedAt = Date.now();
+  });
+  sendJson(res, 200, { rev: board.rev, task: { id, ...current } });
+}
+
+async function handleExaSearch(req, res) {  if (req.method !== 'POST') {
     res.setHeader('allow', 'POST');
     req.resume();
     sendJson(res, 405, { error: 'Method not allowed' });
@@ -657,6 +1020,8 @@ async function serveStatic(req, res) {
   stream.pipe(res);
 }
 
+loadBoard();
+
 const server = http.createServer((req, res) => {
   logRequest(req, res);
 
@@ -726,6 +1091,16 @@ const server = http.createServer((req, res) => {
 
   if (pathname === '/local/exa/search') {
     void handleExaSearch(req, res);
+    return;
+  }
+
+  const boardMatch = pathname.match(/^\/local\/board(?:\/([^/]+))?$/);
+  if (boardMatch) {
+    void handleBoard(req, res, boardMatch[1] || '').catch((error) => {
+      console.error(`[board] ${error.message}`);
+      if (!res.headersSent) sendJson(res, 500, { error: 'Board write failed' });
+      else res.destroy();
+    });
     return;
   }
 
