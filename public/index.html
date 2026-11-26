@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#080b10" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="OpenCode Voice" />
+    <meta name="format-detection" content="telephone=no" />
+    <title>OpenCode Voice</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none">
+              <path
+                d="M12 3.5a4.25 4.25 0 0 0-4.25 4.25v4.5a4.25 4.25 0 0 0 8.5 0v-4.5A4.25 4.25 0 0 0 12 3.5Z"
+                stroke="currentColor"
+                stroke-width="1.7"
+              />
+              <path
+                d="M5.75 11.5a6.25 6.25 0 0 0 12.5 0M12 17.75v3M9.25 20.75h5.5"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+              />
+            </svg>
+          </div>
+          <div class="brand-copy">
+            <h1>OpenCode Voice</h1>
+            <p>Talk to your sessions</p>
+          </div>
+        </div>
+        <div class="status-pill" id="statusPill" data-state="idle">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="statusText">Idle</span>
+        </div>
+      </header>
+
+      <main class="content">
+        <div id="errorBanner" class="error-banner" role="alert" hidden>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="8.25" stroke="currentColor" stroke-width="1.6" />
+            <path d="M12 8v4.75M12 16h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          </svg>
+          <p id="errorText"></p>
+          <button type="button" class="error-dismiss" id="dismissError" aria-label="Dismiss error">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+              <path d="m7 7 10 10M17 7 7 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+
+        <section class="card session-card" aria-labelledby="sessionHeading">
+          <div class="card-head">
+            <div>
+              <h2 id="sessionHeading">Session</h2>
+              <p class="eyebrow">Voice actions default here</p>
+            </div>
+            <button
+              type="button"
+              id="refreshSessions"
+              class="icon-button"
+              aria-label="Refresh sessions"
+              title="Refresh sessions"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+                <path
+                  d="M19 8.5A7.5 7.5 0 1 0 19.5 14M19 4.5v4h-4"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            id="sessionToggle"
+            class="session-current"
+            aria-expanded="false"
+            aria-controls="sessionList"
+            disabled
+          >
+            <span class="session-current-copy">
+              <span id="sessionTitle">Loading sessions…</span>
+              <span id="sessionMeta" class="muted">Checking the OpenCode server</span>
+            </span>
+            <svg class="chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+              <path d="m7 9.5 5 5 5-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            </svg>
+          </button>
+
+          <div id="sessionList" class="session-list" role="listbox" aria-labelledby="sessionHeading" hidden></div>
+        </section>
+
+        <section class="call-card" aria-labelledby="callHeading">
+          <h2 id="callHeading" class="visually-hidden">Voice call</h2>
+          <p class="call-status" id="callStatus" aria-live="polite">Ready when you are</p>
+
+          <div class="level" aria-hidden="true">
+            <div class="level-fill" id="levelFill"></div>
+          </div>
+
+          <button type="button" id="callButton" class="call-button" disabled aria-label="Start call">
+            <span class="call-button-icon" aria-hidden="true">
+              <svg class="icon-call" viewBox="0 0 24 24" width="28" height="28" fill="none">
+                <path
+                  d="M6.3 4.5h2.2l1.35 3.4-1.7 1.3a12.4 12.4 0 0 0 6.65 6.65l1.3-1.7 3.4 1.35v2.2a2 2 0 0 1-2.18 2A16.5 16.5 0 0 1 4.3 6.68 2 2 0 0 1 6.3 4.5Z"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <svg class="icon-end" viewBox="0 0 24 24" width="28" height="28" fill="none">
+                <rect x="7" y="7" width="10" height="10" rx="2.4" fill="currentColor" />
+              </svg>
+            </span>
+            <span id="callLabel">Call</span>
+          </button>
+
+          <button type="button" id="muteButton" class="mute-button" aria-pressed="false" hidden disabled>
+            <svg class="icon-mic" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+              <rect x="9" y="4" width="6" height="10" rx="3" stroke="currentColor" stroke-width="1.7" />
+              <path
+                d="M6.5 11.25a5.5 5.5 0 0 0 11 0M12 16.75V20M9.5 20h5"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+              />
+            </svg>
+            <svg class="icon-mic-off" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+              <path d="m5 5 14 14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+              <path
+                d="M9 9v2a3 3 0 0 0 4.6 2.54M15 11V7a3 3 0 0 0-5.4-1.8M6.5 11.25a5.5 5.5 0 0 0 8.4 4.68M12 16.75V20M9.5 20h5"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+              />
+            </svg>
+            <span id="muteLabel">Mute</span>
+          </button>
+
+          <p class="call-hint">Ask about a session, check status, or send it work.</p>
+        </section>
+
+        <section class="card transcript-card" aria-labelledby="transcriptHeading">
+          <div class="card-head">
+            <div>
+              <h2 id="transcriptHeading">Live transcript</h2>
+              <p class="eyebrow" id="activity" aria-live="polite"></p>
+            </div>
+          </div>
+          <div id="transcript" class="transcript" aria-live="polite" aria-label="Call captions">
+            <p class="transcript-empty" id="transcriptEmpty">Captions appear here during a call.</p>
+          </div>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <p>Private to your tailnet · audio flows directly to your voice provider</p>
+      </footer>
+    </div>
+
+    <audio id="remoteAudio" autoplay playsinline></audio>
+
+    <div id="audioGate" class="audio-gate" hidden>
+      <div class="audio-gate-inner">
+        <p>Audio playback is blocked</p>
+        <button type="button" id="audioGateButton">Tap to enable audio</button>
+      </div>
+    </div>
+  </body>
+</html>
