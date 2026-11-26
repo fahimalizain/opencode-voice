@@ -71,6 +71,10 @@ async function run(module, name, args) {
   assert.ok(result.say.length > 0 && result.say.length <= 350, `${name} say length ${result.say.length}`);
   assert.ok(!/ses_[A-Za-z0-9]/.test(result.say), `${name} leaked a session id`);
   assert.ok(!/https?:\/\//.test(result.say), `${name} leaked a url`);
+  const clean = VoiceCore.scrubToolOutput(result);
+  const encoded = JSON.stringify(clean);
+  assert.ok(!/"[a-z_]*_id"/.test(encoded), `${name} leaked an id key`);
+  assert.ok(!/\b(?:ses|msg|per|frm|evt)_[0-9A-Za-z]{4,}/.test(encoded), `${name} leaked an id value`);
   console.log(`${name.padEnd(20)} ${result.ok ? 'ok ' : 'no '} ${result.say}`);
   return result;
 }

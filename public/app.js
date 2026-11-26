@@ -193,6 +193,9 @@
     notifier: null,
     transcriptLog: '',
     transcriptBase: 0,
+    userLog: '',
+    userBase: 0,
+    userTurns: 0,
     lastUserSpeechAt: 0,
     lastAssistantAudioAt: 0,
     searchAvailable: false,
@@ -283,12 +286,12 @@
   }
 
   function transcriptMark() {
-    return state.transcriptBase + state.transcriptLog.length;
+    return state.userBase + state.userLog.length;
   }
 
   function transcriptSince(mark) {
-    const from = Math.max(0, Number(mark) - state.transcriptBase);
-    return state.transcriptLog.slice(from);
+    const from = Math.max(0, Number(mark) - state.userBase);
+    return state.userLog.slice(from);
   }
 
   function safeStorageGet(key) {
@@ -716,6 +719,14 @@
       state.transcriptLog = state.transcriptLog.slice(drop);
       state.transcriptBase += drop;
     }
+    if (speaker === 'user') {
+      state.userLog = `${state.userLog}${delta}`;
+      if (state.userLog.length > 4000) {
+        const drop = state.userLog.length - 4000;
+        state.userLog = state.userLog.slice(drop);
+        state.userBase += drop;
+      }
+    }
     const now = performance.now();
     const last = state.bubbles[state.bubbles.length - 1];
     const nearBottom =
@@ -948,7 +959,6 @@
 
   function delegatorInstructions(session, tail) {
     return `${DELEGATOR_INSTRUCTIONS}\nViewed session: ${JSON.stringify({
-      id: session.id,
       title: session.title,
     })}${pendingNoticesLine()}\nRecent voice conversation:\n${tail}`;
   }
@@ -1110,7 +1120,9 @@
         return;
 
       case 'session.input_transcript.delta':
+        if (Date.now() - state.lastUserSpeechAt > 1200) state.userTurns += 1;
         state.lastUserSpeechAt = Date.now();
+        if (state.toolAbort && state.toolReadOnly) state.toolAbort.abort();
         appendTranscript('user', message.delta);
         return;
 
@@ -1211,12 +1223,16 @@
     const outputs = [];
     const controller = new AbortController();
     state.toolAbort = controller;
+    const cancelled = jsonToolOutput({ ok: false, say: '(cancelled)' });
     try {
       for (const call of calls) {
         if (state.ending || (!state.calling && !state.connected)) {
           throw new AppError('Call ended.', 'aborted');
         }
-        if (controller.signal.aborted) break;
+        if (controller.signal.aborted) {
+          outputs.push({ call_id: call.call_id, output: cancelled });
+          continue;
+        }
         setActivity(`Running ${truncate(call.name, 40)}\u2026`);
         outputs.push({ call_id: call.call_id, output: await runTool(call) });
       }
@@ -1232,7 +1248,7 @@
         item: { type: 'function_call_output', call_id: output.call_id, output: output.output },
       });
     }
-    if (controller.signal.aborted) return;
+    if (state.ending) return;
     sendEvent({ type: 'response.create' });
     setActivity('Composing the reply\u2026');
   }
@@ -1240,7 +1256,6 @@
 
   function grokInstructions(session) {
     return `${GROK_INSTRUCTIONS}\nViewed session: ${JSON.stringify({
-      id: session.id,
       title: session.title,
     })}\nRecent voice conversation:\n${conversationTail()}`;
   }
@@ -1373,30 +1388,45 @@
 
     const controller = new AbortController();
     state.toolAbort = controller;
+    const roundStartedAt = Date.now();
+    const cancelled = jsonToolOutput({ ok: false, say: '(cancelled)' });
+    const sendOutput = (callId, output) => {
+      if (state.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(
+        JSON.stringify({
+          type: 'conversation.item.create',
+          item: { type: 'function_call_output', call_id: callId, output },
+        }),
+      );
+    };
     try {
       for (const call of calls) {
         if (state.ending || state.ws !== ws) throw new AppError('Call ended.', 'aborted');
-        if (controller.signal.aborted) break;
+        if (controller.signal.aborted) {
+          sendOutput(call.call_id, cancelled);
+          continue;
+        }
         setActivity(`Running ${truncate(call.name, 40)}\u2026`);
         const output = await runTool(call);
         if (state.ws !== ws || ws.readyState !== WebSocket.OPEN) {
           throw new AppError('The voice connection dropped.', 'dropped');
         }
-        ws.send(
-          JSON.stringify({
-            type: 'conversation.item.create',
-            item: { type: 'function_call_output', call_id: call.call_id, output },
-          }),
-        );
+        sendOutput(call.call_id, output);
       }
     } finally {
       if (state.toolAbort === controller) state.toolAbort = null;
     }
 
-    if (controller.signal.aborted) return;
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'response.create' }));
+    if (state.ending || state.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+    if (
+      controller.signal.aborted ||
+      state.grokResponseActive ||
+      state.noticeInFlight ||
+      state.lastUserSpeechAt > roundStartedAt
+    ) {
+      return;
     }
+    ws.send(JSON.stringify({ type: 'response.create' }));
     setActivity('Composing the reply\u2026');
   }
 
@@ -1460,6 +1490,7 @@
 
       case 'input_audio_buffer.speech_started':
         state.grokUserDelta = false;
+        state.userTurns += 1;
         state.lastUserSpeechAt = Date.now();
         if (state.toolAbort && state.toolReadOnly) state.toolAbort.abort();
         stopGrokPlayback();
@@ -1538,6 +1569,7 @@
 
       case 'response.done': {
         state.grokResponseActive = false;
+        state.noticeInFlight = false;
         if (message.response && Array.isArray(message.response.output)) {
           for (const item of message.response.output) {
             if (item && item.type === 'function_call') collectGrokCall(item);
@@ -1571,6 +1603,12 @@
           message.error && typeof message.error.message === 'string'
             ? message.error.message
             : '';
+        const code = message.error && typeof message.error.code === 'string' ? message.error.code : '';
+        const text = `${code} ${detail}`.toLowerCase();
+        if (text.includes('active response') || text.includes('already has an active')) {
+          console.warn('[grok] ignored active-response collision');
+          return;
+        }
         console.warn('[grok] server error event');
         failCall(
           new AppError(
@@ -1807,6 +1845,9 @@
     state.focusId = state.currentId;
     state.lastSearch = null;
     state.toolAbort = null;
+    state.userTurns = 0;
+    state.userLog = '';
+    state.userBase = 0;
     if (state.refs) state.refs.clear();
     if (state.resolver) state.resolver.reset();
     state.sessionStarted = false;
@@ -1940,6 +1981,9 @@
       if (state.refs) state.refs.clear();
       if (state.resolver) state.resolver.reset();
       state.lastSearch = null;
+      state.userTurns = 0;
+      state.userLog = '';
+      state.userBase = 0;
 
       if (state.disconnectTimer) {
         window.clearTimeout(state.disconnectTimer);
@@ -2020,10 +2064,14 @@
   }
 
 
+  function scrubToolOutput(value) {
+    return window.VoiceCore ? window.VoiceCore.scrubToolOutput(value) : value;
+  }
+
   function jsonToolOutput(value) {
     let text;
     try {
-      text = JSON.stringify(value);
+      text = JSON.stringify(scrubToolOutput(value));
     } catch {
       text = JSON.stringify({ ok: false, say: 'That result could not be encoded.' });
     }
@@ -2094,6 +2142,14 @@
       del: deleteJson,
       patch: patchJson,
       sessions: () => state.sessions,
+      addSession: (session) => {
+        if (!session || typeof session.id !== 'string' || !session.id) return;
+        const normalized = normalizeSession(session);
+        const index = state.sessions.findIndex((row) => row.id === normalized.id);
+        if (index >= 0) state.sessions[index] = { ...state.sessions[index], ...normalized };
+        else state.sessions.unshift(normalized);
+        renderSessions();
+      },
       currentId: () => state.currentId,
       focusId: () => state.focusId || state.currentId,
       setFocus: (id) => {
@@ -2108,6 +2164,7 @@
       engine: selectedTransport() === 'websocket' ? 'grok' : 'live',
       transcriptSince,
       transcriptMark,
+      userTurns: () => state.userTurns,
       endCall: () => void endCall(),
       setAnnouncements,
       notifier,
@@ -2177,9 +2234,14 @@
     if (selectedTransport() === 'websocket') {
       return Boolean(state.ws && state.ws.readyState === WebSocket.OPEN) &&
         !state.grokResponseActive &&
+        !state.toolAbort &&
+        !state.noticeInFlight &&
         state.grokCalls.length === 0;
     }
-    return Boolean(state.dc && state.dc.readyState === 'open') && state.delegations.size === 0;
+    return Boolean(state.dc && state.dc.readyState === 'open') &&
+      state.delegations.size === 0 &&
+      !state.toolAbort &&
+      !state.noticeInFlight;
   }
 
   function speakLocalNotice(text) {

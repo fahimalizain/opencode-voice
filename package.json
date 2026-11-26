@@ -1,8 +1,8 @@
 {
   "name": "opencode-voice",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Mobile-first realtime voice interface for a local OpenCode v2.2.5 server (Grok Voice and GPT-Live)",
+  "description": "Hands-free realtime voice interface for a local OpenCode v2.4.2 server (Grok Voice and GPT-Live)",
   "license": "UNLICENSED",
   "engines": {
     "node": ">=24"

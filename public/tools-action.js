@@ -11,7 +11,7 @@
   const LONG_STRING = 80;
   const SEARCH_TURNS = 2;
 
-  const AFFIRM = /\b(yes|yeah|yep|confirm|approve|approved|do it|go ahead|okay|ok)\b/i;
+  const AFFIRM = /\b(yes|yeah|yep|confirm|approve|approved|do it|go ahead)\b/i;
   const DENY = /\b(no|nope|don['\u2019]?t|do not|wait|stop|cancel|hold on|not)\b/i;
 
   const DEFINITIONS = [
@@ -154,6 +154,7 @@
   let arm = null;
   const drafts = new Map();
   const formSessions = new Map();
+  const permissionSessions = new Map();
   let searchTurn = { mark: null, count: 0 };
   let endScheduled = false;
 
@@ -200,6 +201,15 @@
       return typeof env.transcriptMark === 'function' ? env.transcriptMark() : 0;
     } catch {
       return 0;
+    }
+  }
+
+  function turnOf(env) {
+    if (typeof env.userTurns !== 'function') return null;
+    try {
+      return Number(env.userTurns()) || 0;
+    } catch {
+      return null;
     }
   }
 
@@ -696,7 +706,7 @@
   }
 
   function answerResult(say, extra) {
-    return Core.ok(say, { needs: 'answer', ...(extra || {}) });
+    return Core.fail(say, { needs: 'answer', ...(extra || {}) });
   }
 
   function externalResult(form, sessionID, extras) {
@@ -711,12 +721,6 @@
     const raw = collapse(key);
     if (!raw) return null;
 
-    const ordinal = ordinalValue(raw);
-    if (ordinal !== null) {
-      const index = ordinal === -1 ? fields.length : ordinal;
-      if (index >= 1 && index <= fields.length) return fields[index - 1];
-    }
-
     const norm = normalize(raw);
     const exactKey = fields.find((field) => normalize(field.key) === norm);
     if (exactKey) return exactKey;
@@ -724,6 +728,12 @@
     if (exactTitle) return exactTitle;
     const exactLabel = fields.find((field) => normalize(fieldLabel(field)) === norm);
     if (exactLabel) return exactLabel;
+
+    const ordinal = ordinalValue(raw);
+    if (ordinal !== null) {
+      const index = ordinal === -1 ? fields.length : ordinal;
+      if (index >= 1 && index <= fields.length) return fields[index - 1];
+    }
 
     const wanted = tokens(raw);
     if (!wanted.length) return null;
@@ -849,6 +859,45 @@
     );
   }
 
+  async function listSessionPermissions(env, sessionID) {
+    const body = await env.get(`/api/session/${encode(sessionID)}/permission`);
+    const data = Array.isArray(body) ? body : body && Array.isArray(body.data) ? body.data : [];
+    return data.filter((request) => request && typeof request.id === 'string');
+  }
+
+  async function findPermissionInSessions(env, requestID) {
+    const focus = focusOf(env);
+    const ids = [];
+    if (focus) ids.push(focus);
+    for (const session of sessionsOf(env)) {
+      if (session && typeof session.id === 'string' && !ids.includes(session.id)) {
+        ids.push(session.id);
+      }
+      if (ids.length >= 9) break;
+    }
+
+    const results = await Promise.allSettled(
+      ids.map((sessionID) => listSessionPermissions(env, sessionID)),
+    );
+    for (const result of results) {
+      if (result.status === 'rejected') rethrowAbort(result.reason);
+    }
+    for (let index = 0; index < results.length; index += 1) {
+      const result = results[index];
+      if (result.status !== 'fulfilled') continue;
+      const found = result.value.find((request) => request.id === requestID);
+      if (!found) continue;
+      return {
+        request:
+          typeof found.sessionID === 'string'
+            ? found
+            : { ...found, sessionID: ids[index] },
+        sessionID: typeof found.sessionID === 'string' ? found.sessionID : ids[index],
+      };
+    }
+    return null;
+  }
+
   function permissionChoice(env, list) {
     const focus = focusOf(env);
     const ordered = list
@@ -870,9 +919,12 @@
 
     const spoken = choices
       .slice(0, 3)
-      .map((choice) => `${quote(truncate(choice.title, 38))} wants to ${truncate(choice.action, 28)}`);
+      .map((choice) => {
+        const where = choice.project ? ` in ${truncate(choice.project, 16)}` : '';
+        return `${quote(truncate(choice.title, 30))}${where} wants to ${truncate(choice.action, 26)}`;
+      });
     const say = `${ordered.length} approvals are waiting: ${speakList(spoken, 3)}. Which one?`;
-    return Core.ok(say, { needs: 'choice', refs, choices });
+    return Core.fail(say, { needs: 'choice', refs, choices });
   }
 
   const HIGH_RULES = [
@@ -922,9 +974,11 @@
 
   function localRisk(action, resources, directory) {
     const text = resources.join('\n');
-    const outside = resources.some((resource) =>
-      absolutePaths(resource).some((path) => outsideProject(path, directory)),
-    );
+    const outside =
+      outsideLooking(resources) ||
+      resources.some((resource) =>
+        absolutePaths(resource).some((path) => outsideProject(path, directory)),
+      );
 
     for (const rule of HIGH_RULES) {
       if (!rule.pattern.test(text)) continue;
@@ -986,24 +1040,26 @@
     if (!observe || typeof observe.permissionRisk !== 'function') return local;
 
     let best = local;
-    try {
-      const value = observe.permissionRisk(resources, action, directory);
-      const resolved = value && typeof value.then === 'function' ? await value : value;
-      const mapped = readRisk(resolved);
-      if (mapped && riskRank(mapped.level) > riskRank(best.level)) {
-        best = {
-          level: mapped.level,
-          phrase:
-            mapped.phrase ||
-            (outsideLooking(resources)
-              ? 'this reaches outside the project'
-              : 'this looks risky'),
-        };
-      } else if (mapped && mapped.phrase && !best.phrase) {
-        best = { level: best.level, phrase: mapped.phrase };
+    for (const resource of resources) {
+      try {
+        const value = observe.permissionRisk(resource, action, directory);
+        const resolved = value && typeof value.then === 'function' ? await value : value;
+        const mapped = readRisk(resolved);
+        if (mapped && riskRank(mapped.level) > riskRank(best.level)) {
+          best = {
+            level: mapped.level,
+            phrase:
+              mapped.phrase ||
+              (outsideLooking([resource])
+                ? 'this reaches outside the project'
+                : 'this looks risky'),
+          };
+        } else if (mapped && mapped.phrase && !best.phrase) {
+          best = { level: best.level, phrase: mapped.phrase };
+        }
+      } catch {
+        continue;
       }
-    } catch {
-      return local;
     }
     return best;
   }
@@ -1040,9 +1096,10 @@
 
   function permissionSentence(request, session, risk) {
     const title = sessionTitle(session);
+    const project = sessionProject(session);
     const action = actionSpeech(request.action);
     const target = targetSpeech(request.resources);
-    let say = `${quote(title)} wants to ${action}${target ? ` ${target}` : ''}.`;
+    let say = `${quote(title)}${project ? ` in ${project}` : ''} wants to ${action}${target ? ` ${target}` : ''}.`;
 
     const message = typeof request.message === 'string' ? collapse(request.message) : '';
     const riskPhrase = risk.level === 'high' ? risk.phrase || 'this is risky' : '';
@@ -1095,11 +1152,51 @@
     }
 
     let request = null;
+    let scoped = null;
     if (refId) {
       request = list.find((item) => item.id === refId) || null;
-      if (!request) {
-        arm = null;
-        return Core.fail('That was already handled.');
+      if (request) {
+        permissionSessions.set(request.id, request.sessionID);
+      } else {
+        let scanned = null;
+        const cached = permissionSessions.get(refId);
+        if (cached) {
+          try {
+            const scopedList = await listSessionPermissions(env, cached);
+            const found = scopedList.find((item) => item.id === refId);
+            if (found) {
+              scanned = {
+                request:
+                  typeof found.sessionID === 'string'
+                    ? found
+                    : { ...found, sessionID: cached },
+                sessionID: cached,
+              };
+            } else {
+              permissionSessions.delete(refId);
+            }
+          } catch (error) {
+            rethrowAbort(error);
+          }
+        }
+
+        if (!scanned) {
+          try {
+            scanned = await findPermissionInSessions(env, refId);
+          } catch (error) {
+            rethrowAbort(error);
+            arm = null;
+            return Core.fail('I could not check that approval right now.');
+          }
+        }
+        if (!scanned) {
+          permissionSessions.delete(refId);
+          arm = null;
+          return Core.fail('That was already handled.');
+        }
+        request = scanned.request;
+        scoped = scanned.sessionID;
+        permissionSessions.set(request.id, scoped);
       }
     } else {
       if (!list.length) {
@@ -1110,8 +1207,13 @@
       const focused = focus ? list.filter((item) => item.sessionID === focus) : [];
       if (focused.length === 1) request = focused[0];
       else if (list.length === 1) request = list[0];
-      else return permissionChoice(env, list);
+      else {
+        arm = null;
+        return permissionChoice(env, list);
+      }
     }
+
+    permissionSessions.set(request.id, request.sessionID);
 
     let verified;
     try {
@@ -1123,11 +1225,31 @@
     }
 
     const current = verified.find((item) => item.id === request.id);
-    if (!current) {
+    if (current) {
+      request = current;
+    } else if (scoped) {
+      let scopedList;
+      try {
+        scopedList = await listSessionPermissions(env, scoped);
+      } catch (error) {
+        rethrowAbort(error);
+        arm = null;
+        return Core.fail('I could not check that approval right now.');
+      }
+      const found = scopedList.find((item) => item.id === request.id);
+      if (!found) {
+        arm = null;
+        return Core.fail('That was already handled.');
+      }
+      request =
+        typeof found.sessionID === 'string'
+          ? found
+          : { ...found, sessionID: scoped };
+    } else {
       arm = null;
       return Core.fail('That was already handled.');
     }
-    request = current;
+    permissionSessions.set(request.id, request.sessionID);
 
     const session = await loadSession(env, request.sessionID);
     const title = sessionTitle(session);
@@ -1170,6 +1292,7 @@
         decision: 'approve_once',
         at: Date.now(),
         mark: markOf(env),
+        turn: turnOf(env),
       };
       return Core.fail(confirmSentence(request, session), {
         ...extras,
@@ -1183,9 +1306,11 @@
     if (gated && confirming) {
       const fresh = arm && Date.now() - arm.at < ARM_TTL;
       const match = fresh && arm.id === request.id && arm.decision === 'approve_once';
+      const turn = turnOf(env);
+      const spokeAgain = !arm || arm.turn == null || turn == null || turn > arm.turn;
       const prompt = confirmSentence(request, session);
       const target = targetSpeech(request.resources).replace(/^"|"$/g, '');
-      if (!match || !heardYes(env, arm.mark, [prompt, detail, title, target])) {
+      if (!match || !spokeAgain || !heardYes(env, arm.mark, [prompt, detail, title, target])) {
         arm = null;
         return Core.fail("I didn't hear a clear yes, so I haven't approved it.", extras);
       }
@@ -1261,7 +1386,7 @@
       return `${quote(title)} in ${where}`;
     });
     const say = `${ordered.length} forms are waiting: ${speakList(spoken, 3)}. Which one?`;
-    return Core.ok(say, { needs: 'choice', refs, choices });
+    return Core.fail(say, { needs: 'choice', refs, choices });
   }
 
   async function resolveForm(env) {
@@ -1299,6 +1424,21 @@
   async function formTargetFromRef(env, formID) {
     const known = formSessions.get(formID);
     if (known) return { sessionID: known, formID };
+
+    const focus = focusOf(env);
+    if (focus) {
+      try {
+        const focused = await listSessionForms(env, focus);
+        const found = focused.find((form) => form.id === formID);
+        if (found) {
+          formSessions.set(formID, focus);
+          return { sessionID: focus, formID };
+        }
+      } catch (error) {
+        rethrowAbort(error);
+      }
+    }
+
     try {
       const all = await listAllForms(env);
       const found = all.find((form) => form.id === formID);
@@ -1309,6 +1449,25 @@
     } catch (error) {
       rethrowAbort(error);
     }
+
+    const rows = sessionsOf(env)
+      .filter((session) => session && typeof session.id === 'string' && session.id !== focus)
+      .slice(0, 8);
+    const results = await Promise.allSettled(
+      rows.map((session) => listSessionForms(env, session.id)),
+    );
+    for (const result of results) {
+      if (result.status === 'rejected') rethrowAbort(result.reason);
+    }
+    for (const result of results) {
+      if (result.status !== 'fulfilled') continue;
+      const found = result.value.find((form) => form.id === formID);
+      if (found) {
+        formSessions.set(formID, found.sessionID);
+        return { sessionID: found.sessionID, formID };
+      }
+    }
+
     return null;
   }
 
@@ -1324,7 +1483,7 @@
       draft = null;
     }
     if (!draft) {
-      draft = { answers: {}, askedAt: Date.now(), sessionID };
+      draft = { answers: Object.create(null), askedAt: Date.now(), sessionID };
       drafts.set(formID, draft);
     }
     draft.sessionID = sessionID;
@@ -1534,7 +1693,7 @@
       return answerResult(`${prefix}${fieldQuestion(detail, next)}`, extras);
     }
 
-    const answer = {};
+    const answer = Object.create(null);
     for (const field of fields) {
       if (!has(draft.answers, field.key)) continue;
       if (!isVisible(field, draft.answers)) continue;
@@ -1647,7 +1806,7 @@
 
     try {
       if (env.lastSearch && typeof env.lastSearch.set === 'function') {
-        env.lastSearch.set({ sources: stored, at: Date.now() });
+        env.lastSearch.set({ sources: stored, results: stored, at: Date.now() });
       }
     } catch {
     }

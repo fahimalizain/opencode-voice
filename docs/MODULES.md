@@ -81,11 +81,13 @@ last candidate list, or a fuzzy title/project fragment.
   patch(path, body),           // PATCH /api/...
   del(path),                   // DELETE /api/... -> parsed body; throws AppError
   sessions(),                  // [{ id, title, directory, updated, busy, outcome }]
+  addSession(row),             // upsert one session into the client list
   currentId(), focusId(), setFocus(id),
   refs,                        // VoiceCore.Refs (session refs)
   resolver,                    // VoiceCore.createResolver(...)
   engine,                      // 'grok' | 'live'
-  transcriptSince(mark), transcriptMark(),
+  userTurns(),                 // monotonic count of user speech turns
+  transcriptSince(mark), transcriptMark(),  // confirmed user speech only
   endCall(),
   setAnnouncements(mode, minutes),
   notifier,                    // { watch(id), mode(), summary() } | null

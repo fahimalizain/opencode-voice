@@ -131,5 +131,21 @@ assert.ok(long.length <= 350, 'sentenceTrim exceeded its budget');
 const list = VoiceCore.speakList(['one', 'two', 'three', 'four']);
 assert.ok(list.includes('and 1 more'), 'speakList should count the remainder');
 
+const scrubbed = VoiceCore.scrubToolOutput({
+  ok: true,
+  say: 'Answered ses_de7053907ffeOHwQMTFVkwBJIf about msg_2191fc3be001PIo7vfNGVfRbLe.',
+  refs: { s1: 'ses_auth1', p2: 'per_xyz123456' },
+  request_id: 'per_xyz123456',
+  session_id: 'ses_auth1',
+  nested: { parentID: 'ses_parent12345', title: 'Auth' },
+  choices: [{ ref: 'p1', title: 'Auth refactor' }],
+});
+assert.ok(!('request_id' in scrubbed), 'scrub must drop request_id');
+assert.ok(!('session_id' in scrubbed), 'scrub must drop session_id');
+assert.ok(!('parentID' in scrubbed.nested), 'scrub must drop parentID');
+assert.equal(JSON.stringify(scrubbed.refs), '["s1","p2"]', 'scrub must reduce refs to tokens');
+assert.ok(!/ses_|msg_|per_/.test(JSON.stringify(scrubbed)), 'scrub must redact ID-shaped values');
+assert.ok(scrubbed.choices[0].ref === 'p1', 'scrub must keep token choices');
+
 console.log(`smoke ok: ${seen.size} tools across ${modules.length} modules`);
 for (const [name, label] of seen) console.log(`  ${name.padEnd(22)} ${label}`);

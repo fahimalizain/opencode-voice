@@ -23,13 +23,22 @@ OpenCode server. `/local/*` routes are handled by the proxy itself and are not f
 | --- | --- | --- |
 | `GET` | `/api/experimental/voice/models` | List voice models and credential availability |
 | `GET` | `/local/grok/status` | Report whether an xAI OAuth credential exists |
+| `GET` | `/local/exa/status` | Report whether an Exa API key is readable |
+| `POST` | `/local/exa/search` | Proxy an Exa search with the server-side key |
 | `POST` | `/api/experimental/voice/session` | Create a server-brokered GPT-Live session |
 | `POST` | `/local/grok/session` | Mint a short-lived xAI realtime token |
-| `GET` | `/api/session?limit=20&order=desc&parentID=null&archived=false` | Recent top-level sessions |
+| `GET` | `/api/session?limit=30&order=desc&parentID=null&archived=false` | Recent top-level sessions |
+| `GET` | `/api/session/active` | Sessions whose agent is running now |
 | `GET` | `/api/session/{id}` | One session's metadata |
 | `GET` | `/api/session/{id}/message?limit=20&order=desc` | Session messages |
-| `POST` | `/api/session/{id}/prompt` | Send `{ "text": "...", "delivery": "steer" }` |
+| `POST` | `/api/session/{id}/prompt` | Send `{ "text": "...", "delivery": "steer" \| "queue" }` |
 | `POST` | `/api/session/{id}/interrupt` | Interrupt the active turn |
+| `GET` | `/api/permission/request` | Pending permission requests |
+| `POST` | `/api/session/{id}/permission/{requestID}/reply` | `{ decision: "once" \| "reject" }` |
+| `GET` | `/api/session/{id}/form` | Pending agent questions |
+| `POST` | `/api/session/{id}/form/{formID}/reply` | `{ answer: { field: value } }` |
+| `GET` | `/api/session/{id}/diff` | Per-file diff for the last turn |
+| `GET` | `/api/event` | SSE of native and plugin events |
 
 The voice endpoints live under the experimental API. REST responses are mostly wrapped in
 `{ "data": ... }`.
@@ -226,16 +235,117 @@ Client to server, each with a UUID `event_id`:
 
 ## Tools
 
-| Tool | Arguments | Action |
-| --- | --- | --- |
-| `list_sessions` | `limit?` | List recent top-level sessions |
-| `read_session` | `session_id?`, `limit?`, `cursor?` | Read session status and assistant excerpts |
-| `send_message` | `session_id?`, `text`, `delivery?` | Admit a prompt (`steer` or `queue`) |
-| `interrupt_session` | `session_id?` | Interrupt the current turn |
+Tools run in the browser (`public/tools-*.js`) and are exposed to the model as JSON
+function definitions built by `toolDefinitions(engine)` in `public/app.js`:
 
-Omitted `session_id` means the session selected in the UI. The model is instructed to use
-only IDs returned by tools and to check status with `read_session` rather than assuming
-work finished. Tool output is always a JSON string, capped in size.
+- `core` tools go to both engines.
+- `extended` tools go only to the GPT-Live delegator.
+- `web_search` is dropped entirely when `/local/exa/status` reports unavailable.
+
+Every tool returns a speech-shaped object, JSON-encoded for the model:
+
+```json
+{
+  "ok": true,
+  "say": "Sent to \\"Auth refactor\\". I'll tell you when it's done.",
+  "refs": { "s1": "ses_..." },
+  "needs": "choice | confirm | answer",
+  "also": "One session needs you.",
+  "sources": [{ "name": "Reuters", "when": "yesterday", "text": "..." }]
+}
+```
+
+`say` is a finished spoken sentence (≤ 350 chars, no IDs, URLs, markdown, or code). The
+model paraphrases it. `refs` maps short tokens (`s1`, `p1`, `f1`, `w1`) to real IDs or
+URLs and never leaves the browser. `also` carries a pending announcement.
+
+### Session arguments
+
+Every `session` argument is free text, not an ID. The browser resolves, in order:
+
+1. a ref token (`s1`),
+2. an empty string or pronoun (`this`, `it`, `here`) → the focused session,
+3. an ordinal against the last candidate list (`the second one`, `the last one`),
+4. a fuzzy match over title and project across the 30 most recent sessions.
+
+One confident winner becomes the focus. Two to four close matches return
+`needs: "choice"` with a spoken list; the model must ask. No match returns a spoken
+"not found" and never guesses.
+
+### Core tools
+
+| Tool | Arguments | Backing |
+| --- | --- | --- |
+| `find_sessions` | `query?`, `only_active?`, `limit?` | `GET /api/session`, `GET /api/session/active` |
+| `status` | `session?` | active + permissions + forms (+ inbox count per session) |
+| `read_reply` | `session?`, `detail?: brief\|full\|more` | `GET /api/session/{id}/message` |
+| `send_message` | `session?`, `text`, `when?: now\|after_current\|hold`, `include_last_search?` | `POST /api/session/{id}/prompt` |
+| `interrupt` | `session?` | `POST /api/session/{id}/interrupt` |
+| `answer_permission` | `ref?`, `decision: approve_once\|reject`, `reason?`, `confirm?` | `GET /api/permission/request`, `POST .../permission/{requestID}/reply` |
+| `answer_form` | `ref?`, `answers?`, `submit?`, `cancel?`, `reason?` | `GET/POST /api/session/{id}/form`, `DELETE .../{formID}` |
+| `web_search` | `query`, `recency?`, `results?` | `POST /local/exa/search` |
+| `end_call` | — | local `endCall()`, delayed 2.5 s |
+
+### Extended tools
+
+| Tool | Arguments | Backing |
+| --- | --- | --- |
+| `new_session` | `task?`, `project?`, `agent?`, `model?`, `title?` | `POST /api/session` then `POST .../prompt` |
+| `run_command` | `session?`, `name`, `arguments?` | `POST /api/session/{id}/command` |
+| `rename_session` | `session?`, `title` | `PATCH /api/session/{id}` |
+| `compact_session` | `session?` | `POST /api/session/{id}/compact` |
+| `set_agent_model` | `session?`, `agent?`, `model?` | `POST .../agent`, `POST .../model` |
+| `list_options` | `kind: agents\|models\|commands\|projects`, `query?` | `GET /api/agent`, `/model`, `/command`, `/project` |
+| `summarize_changes` | `session?`, `scope?: last_turn\|project` | `GET /api/session/{id}/diff`, `GET /api/vcs/status` |
+| `ask_session` | `session?`, `question` | `POST /api/session/{id}/generate` |
+| `wait_for` | `session?`, `seconds?` | polls `GET /api/session/active` every 1 s |
+| `set_announcements` | `mode: all\|blocking_only\|off`, `minutes?` | local |
+
+### Approvals
+
+`answer_permission` never sends `always`. Low-risk actions commit in one phase. Medium and
+high risk use two phases:
+
+1. Without `confirm`, the browser records the request ID, decision, timestamp, and the
+   current transcript mark, then returns `needs: "confirm"` with a read-back.
+2. With `confirm`, it commits only when the arm is under 60 s old, the ID and decision
+   match, and the transcript since the mark contains an affirmative word and no negator.
+   Otherwise it refuses.
+
+Before posting, it re-reads `/api/permission/request`; a request handled elsewhere returns
+"already handled".
+
+### Forms
+
+`answer_form` keeps a per-form draft, maps spoken values to field kinds (`option`,
+`multiselect`, `boolean`, `integer`, `number`, `string`), asks one field at a time, and
+submits when every required field is answered. `external` fields are refused with a spoken
+explanation. Validation errors keep the draft and re-ask.
+
+### Web search
+
+`POST /local/exa/search` validates `{ query (1–200), results (1–3), recency }`, calls
+`https://api.exa.ai/search` with `contents.highlights`, times out at 6 s, aborts when the
+browser disconnects, caps the response at 3 results, and never forwards the upstream body.
+The key is read from `EXA_KEY_FILE` on every request and never reaches the browser.
+
+### Announcements
+
+`public/notifier.js` is read-only. It subscribes to `/api/event` as a hint stream, then
+reconciles `GET /api/permission/request`, `GET /api/session/active`, and
+`GET /api/session/{id}/form` for watched sessions. Diffs produce notices:
+
+| Change | Kind | Priority |
+| --- | --- | --- |
+| new permission | `permission` | 1 |
+| new form | `form` | 1 |
+| watched session leaves the active set | `finished` / `failed` | 2 |
+| a request disappears unanswered | silent record | 3 |
+
+Delivery is gated on no active response, no tool round in flight, no user speech for 1.5 s,
+and no assistant audio for 0.8 s. Notices piggyback on the next tool result as `also`;
+otherwise Grok receives a `[notice]` conversation item and GPT-Live gets a muted local
+`speechSynthesis` line. Modes are `all`, `blocking_only`, and `off` with an optional expiry.
 
 ## Constraints
 

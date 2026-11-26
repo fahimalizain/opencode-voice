@@ -227,6 +227,7 @@
 
   function track(env, session) {
     const ref = env.refs.add('s', session.id);
+    if (typeof env.addSession === 'function') env.addSession(session);
     env.setFocus(session.id);
     return ref;
   }

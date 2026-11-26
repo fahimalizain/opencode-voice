@@ -307,6 +307,33 @@
     };
   }
 
+  const ID_SHAPE = /\b(?:ses|msg|per|frm|evt|art|aut|blob|video|sh|wrk|pty|prt|cmd)_[0-9A-Za-z]{4,}\b/g;
+  const ID_KEY = /^(?:id|ids|ID|IDs)$|_id$|ID$/;
+  const REF_TOKEN = /^[a-z]\d{1,3}$/;
+
+  function refTokenList(value) {
+    const tokens = Array.isArray(value) ? value : Object.keys(value || {});
+    return tokens.filter((token) => typeof token === 'string' && REF_TOKEN.test(token));
+  }
+
+  function scrubToolOutput(value) {
+    if (Array.isArray(value)) return value.map(scrubToolOutput);
+    if (value && typeof value === 'object') {
+      const out = {};
+      for (const [key, item] of Object.entries(value)) {
+        if (key === 'refs') {
+          out.refs = refTokenList(item);
+          continue;
+        }
+        if (ID_KEY.test(key)) continue;
+        out[key] = scrubToolOutput(item);
+      }
+      return out;
+    }
+    if (typeof value === 'string') return value.replace(ID_SHAPE, '[id]');
+    return value;
+  }
+
   window.VoiceCore = {
     MAX_SAY,
     collapse,
@@ -323,5 +350,6 @@
     fail,
     Refs,
     createResolver,
+    scrubToolOutput,
   };
 })();

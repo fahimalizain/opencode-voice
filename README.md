@@ -3,7 +3,7 @@
 > Independent personal project. Not affiliated with or endorsed by OpenCode.
 
 A small, dependency-free web app that lets an iPhone (Safari, over Tailscale) hold a
-realtime voice conversation with a local **OpenCode v2.2.5** server.
+realtime voice conversation with a local **OpenCode v2.4.2** server.
 
 It supports two engines and prefers the first one that is available:
 
@@ -21,11 +21,18 @@ local proxy that adds HTTP Basic auth server-side.
   voice assistant should work with.
 - Starts a Grok Voice call when the server has an xAI subscription credential, otherwise
   falls back to GPT-Live.
-- Gives the model four tools:
-  - `list_sessions`
-  - `read_session`
-  - `send_message`
-  - `interrupt_session`
+- Gives the model 19 tools in two tiers. Both engines get the core set; the GPT-Live
+  delegator also gets the extended set.
+  - **Core:** `find_sessions`, `status`, `read_reply`, `send_message`, `interrupt`,
+    `answer_permission`, `answer_form`, `web_search`, `end_call`
+  - **Extended:** `new_session`, `run_command`, `list_options`, `summarize_changes`,
+    `ask_session`, `wait_for`, `set_agent_model`, `rename_session`, `compact_session`,
+    `set_announcements`
+- Speaks up during the call when a session needs approval, asks a question, or finishes.
+  A read-only watcher follows `/api/event` and reconciles against the REST API; it never
+  approves or answers on its own.
+- Runs destructive approvals in two phases: read-back, then a spoken yes from the
+  transcript. Voice cannot grant `always`.
 - Shows live user/assistant captions, a subtle level meter, connection state, mute, and
   clear errors for mic denial, unavailable models, auth failures, and dropped calls.
 
@@ -40,7 +47,15 @@ keep the stored access token current. The OAuth token never leaves the server.
 | `server.js` | Static server, `/api/*` proxy, Basic auth injection, Grok token broker |
 | `public/index.html` | App shell |
 | `public/app.js` | WebRTC + WebSocket transports, voice event loops, tools, UI |
+| `public/voice-core.js` | Speech helpers, ref table, session resolver |
+| `public/tools-observe.js` | Session discovery, status, replies, diffs, waits |
+| `public/tools-control.js` | Sending work, interrupts, session lifecycle |
+| `public/tools-action.js` | Approvals, forms, web search, call control |
+| `public/notifier.js` | SSE watcher and notice queue (read-only) |
 | `public/style.css` | Mobile-first styling |
+| `docs/MODULES.md` | Internal module contracts |
+| `scripts/smoke.mjs` | Headless module/tool gate |
+| `scripts/live-smoke.mjs` | Read-only tool run against the live server |
 | `docs/PROTOCOL.md` | Endpoints, transports, event names, tool loop |
 | `THIRD_PARTY_NOTICES.md` | OpenCode MIT attribution |
 | `README.md` | This document |
@@ -49,7 +64,7 @@ keep the stored access token current. The OAuth token never leaves the server.
 
 - **Node.js 24+** (uses `node:sqlite`; plain Node built-ins only, no npm dependencies, no
   build step).
-- **OpenCode v2.2.5 or newer** running at `http://127.0.0.1:49374` with its service
+- **OpenCode v2.4.2 or newer** running at `http://127.0.0.1:49374` with its service
   password in `~/.config/opencode/service.json`. The voice API and credential database
   schema are version-sensitive.
 - **For Grok Voice:** an xAI subscription signed in through OpenCode
@@ -89,6 +104,7 @@ local `DEPLOYMENT.local.md`; it is gitignored.
 | `OPENCODE_SERVICE_PASSWORD` | from `service.json` | Alternative password variable. |
 | `OPENCODE_SERVICE_FILE` | `~/.config/opencode/service.json` | Where to read `{ "password": ... }`. |
 | `OPENCODE_DB` | `~/.local/share/opencode/opencode.db` | OpenCode database with the xAI OAuth credential. |
+| `EXA_KEY_FILE` | `~/.config/opencode/exa-api-key` | Exa API key for the `web_search` tool. Unreadable or empty hides the tool. |
 
 Precedence for the password: `OPENCODE_SERVER_PASSWORD`, then
 `OPENCODE_SERVICE_PASSWORD`, then `service.json`.
@@ -216,6 +232,21 @@ available, otherwise GPT-Live.
 4. Function calls arrive on the data channel and are executed through the proxy.
 5. `session.close` is sent when ending the call.
 
+### Tools and announcements
+
+Tools run in the browser and call the OpenCode REST API through the proxy. Every result is
+a speech-shaped envelope (`say`, `refs`, `needs`, `also`), so the model repeats a sentence
+instead of reading JSON. Session arguments accept plain words, ordinals, or short refs and
+are resolved client-side; raw IDs stay in the browser.
+
+A read-only watcher subscribes to `/api/event`, reconciles against
+`/api/permission/request`, `/api/session/active`, and pending forms, and queues notices.
+Notices are spoken only when no response is active, the user is not speaking, and the
+agent has been quiet briefly.
+
+`web_search` is the one tool that leaves the machine: the proxy calls Exa with a
+server-side key. Everything else is OpenCode REST.
+
 See [docs/PROTOCOL.md](docs/PROTOCOL.md) for the exact payloads and event names.
 
 ## Testing
@@ -223,6 +254,8 @@ See [docs/PROTOCOL.md](docs/PROTOCOL.md) for the exact payloads and event names.
 ```sh
 node --check server.js
 node --check public/app.js
+npm run smoke
+node scripts/live-smoke.mjs   # read-only; needs the server running
 
 curl -i http://127.0.0.1:8080/healthz
 curl -i http://127.0.0.1:8080/
@@ -254,6 +287,10 @@ This client implements two engines:
 OpenAI Realtime and Gemini Live are listed by the server's experimental voice API but are
 not implemented here. They use different transports and event framing.
 
+`web_search` uses Exa directly from the proxy, not through MCP. Exa is also available to
+every session as an MCP server; the direct tool exists for quick spoken lookups without
+starting a session turn.
+
 ## Troubleshooting
 
 - `404 page not found`: you are on port 443 (another ingress), not the app. Use the
@@ -278,12 +315,15 @@ not implemented here. They use different transports and event framing.
 - The voice APIs are experimental; a server upgrade can change event names, payloads, or
   the credential database schema.
 - The Grok OAuth/DB workaround is tied to OpenCode's current SQLite schema and may need
-  maintenance after an OpenCode upgrade.
-- Replies from sessions sent with `send_message` are **not** announced automatically.
-  Ask for the result and the delegator will call `read_session`; the desktop client's
-  background reply watcher is not ported.
-- Only the four tools above are exposed. Creating sessions, switching models, searching,
-  waiting for completion, and opening a session on the desktop are not implemented.
+  maintenance after an OpenCode upgrade. OpenCode's own voice endpoint will not broker Grok
+  from an OAuth credential, so this app mints the xAI token itself.
+- Proactive announcements depend on `/api/event`, which is volatile by contract. The
+  watcher falls back to polling when the stream drops.
+- GPT-Live announcements are spoken locally with `speechSynthesis` while the mic is muted;
+  the live model is not injected with a turn. Grok announcements are injected as a
+  `[notice]` conversation item.
+- Voice approval is limited to `once` or `reject`; `always` must be set at the desk.
+- Form fields of type `external` cannot be answered by voice.
 - The selected session is client-side state; choosing another session during a call sends
   updated instructions to the model.
 - A dropped WebRTC or WebSocket connection, or a failed/cancelled response, ends the call
