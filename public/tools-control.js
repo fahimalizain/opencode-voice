@@ -563,6 +563,15 @@
     const ref = track(env, session);
     env.notifier?.watch(session.id);
     await env.post(`/api/session/${encodeURIComponent(session.id)}/prompt`, payload);
+    if (when !== 'hold' && env.board) {
+      const card = env.board.byId(session.id);
+      if (card && card.pending) {
+        try {
+          await env.board.setPending(session.id, '');
+        } catch {
+        }
+      }
+    }
     const moved = when === 'hold' ? null : await advance(env, session.id);
 
     const quoted = quotedTitle(session);

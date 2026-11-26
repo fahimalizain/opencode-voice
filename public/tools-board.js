@@ -296,7 +296,7 @@
         say = `Moved ${title} to ${STATUS_WORD[status]}.`;
       }
 
-      if (status === 'doing' && pending) {
+      if (status === 'doing' && pending && !busy) {
         try {
           await env.post(`/api/session/${encodeURIComponent(target.id)}/prompt`, {
             text: pending,
@@ -307,6 +307,8 @@
         } catch {
           say = `Moved ${title} to in progress, but I couldn't send the saved task text.`;
         }
+      } else if (status === 'doing' && pending && busy) {
+        say += " It's already running, so I left the saved task on the card.";
       } else if (status === 'doing' && !busy) {
         say += ' It has nothing to do yet; what should it work on?';
       }

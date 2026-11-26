@@ -2596,7 +2596,6 @@
     if (!quiet && els.refreshBoard) els.refreshBoard.disabled = true;
     try {
       await state.board.load();
-      hydrateBoardSessions();
       const warning = state.board.warning();
       if (warning) {
         state.board.clearWarning();
@@ -2606,7 +2605,6 @@
             : 'The board file was damaged, so I started a new board.',
         );
       }
-      renderBoard();
     } catch {
       if (!quiet) showError('Could not reach the board right now.');
     } finally {
