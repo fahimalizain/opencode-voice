@@ -929,7 +929,10 @@
 
   const HIGH_RULES = [
     { pattern: /git\s+push[^\n]*--force\b/i, phrase: 'this force-pushes' },
-    { pattern: /\brm\b[^\n]*\s-[a-zA-Z]*r[a-zA-Z]*\b/i, phrase: 'this deletes files' },
+    {
+      pattern: /\brm\b[^\n]*(?:\s-[a-zA-Z]*r[a-zA-Z]*\b|\s--recursive\b)/i,
+      phrase: 'this deletes files',
+    },
     { pattern: /git\s+reset\s+--hard/i, phrase: 'this throws away local changes' },
     { pattern: /git\s+clean\b/i, phrase: 'this deletes untracked files' },
     { pattern: /git\s+checkout\s+--/i, phrase: 'this overwrites local changes' },
