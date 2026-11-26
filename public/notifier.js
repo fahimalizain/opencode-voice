@@ -453,6 +453,9 @@
     let lastLog = { message: '', at: 0 };
 
     const watched = new Set();
+    const watchedAt = new Map();
+    const fastChecked = new Map();
+    const fastDone = new Set();
     const queue = new Map();
     const delivered = new Map();
     const gone = new Map();
@@ -635,6 +638,26 @@
       return '';
     }
 
+    async function newestAssistantAt(sessionID) {
+      const body = await readJson(
+        `/api/session/${encodeURIComponent(sessionID)}/message?limit=5&order=desc`,
+      );
+      if (body === FAILED) return 0;
+      const rows = arrayData(body);
+      if (!rows) return 0;
+
+      let newest = 0;
+      for (const row of rows) {
+        const info = row && row.info && typeof row.info === 'object' ? row.info : null;
+        const role = (row && row.type) || (info && info.role);
+        if (role !== 'assistant') continue;
+        const time = (row && row.time) || (info && info.time) || null;
+        const created = Number(time && time.created) || 0;
+        if (created > newest) newest = created;
+      }
+      return newest;
+    }
+
     async function sessionDetail(sessionID) {
       const body = await readJson(`/api/session/${encodeURIComponent(sessionID)}`);
       if (body === FAILED) return null;
@@ -809,7 +832,33 @@
           if (!watched.has(id)) continue;
           if (!current.has(id)) finished.push(id);
         }
+
+        const quiet = [];
+        const quietNow = Date.now();
+        for (const id of watched) {
+          if (current.has(id) || snapshot.active.has(id) || fastDone.has(id)) continue;
+          const since = watchedAt.get(id) || 0;
+          if (!since || quietNow - since > 30_000) continue;
+          if (quietNow - (fastChecked.get(id) || 0) < 2000) continue;
+          quiet.push(id);
+        }
+
         snapshot.active = current;
+
+        if (quiet.length) {
+          const fresh = [];
+          await Promise.all(
+            quiet.map(async (id) => {
+              fastChecked.set(id, Date.now());
+              const newest = await newestAssistantAt(id);
+              if (newest && newest > (watchedAt.get(id) || 0)) {
+                fastDone.add(id);
+                fresh.push(id);
+              }
+            }),
+          );
+          if (fresh.length) await collectFinished(fresh, runEpoch, at);
+        }
 
         if (finished.length) await collectFinished(finished, runEpoch, at);
       }
@@ -1018,6 +1067,7 @@
       const id = idOf(sessionID);
       if (!id || watched.has(id)) return;
       watched.add(id);
+      watchedAt.set(id, Date.now());
       if (running) scheduleReconcile();
     }
 
@@ -1047,6 +1097,9 @@
       clearTimers();
       snapshot = emptySnapshot();
       watched.clear();
+      watchedAt.clear();
+      fastChecked.clear();
+      fastDone.clear();
       gone.clear();
       titles.map.clear();
       titles.at = 0;

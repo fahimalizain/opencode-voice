@@ -561,8 +561,8 @@
     if (when === 'hold') payload.resume = false;
 
     const ref = track(env, session);
-    await env.post(`/api/session/${encodeURIComponent(session.id)}/prompt`, payload);
     env.notifier?.watch(session.id);
+    await env.post(`/api/session/${encodeURIComponent(session.id)}/prompt`, payload);
     const moved = when === 'hold' ? null : await advance(env, session.id);
 
     const quoted = quotedTitle(session);
@@ -635,7 +635,6 @@
     const title = safeTitle(session.title) || wantedTitle;
     const ref = track(env, session);
     env.notifier?.watch(session.id);
-
     const projectName = project.entry ? projectLabel(project.entry) : '';
     const agentName = agent.entry ? agentLabel(agent.entry) : '';
 
@@ -736,11 +735,11 @@
 
     const command = ranked[0].item;
     const text = typeof args.arguments === 'string' ? args.arguments : '';
+    env.notifier?.watch(session.id);
     await env.post(`/api/session/${encodeURIComponent(session.id)}/command`, {
       name: command.name,
       text,
     });
-    env.notifier?.watch(session.id);
     await advance(env, session.id);
 
     return V.ok(`Running "${command.name}" in ${quotedTitle(session)}.`, {
