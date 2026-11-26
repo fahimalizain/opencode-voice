@@ -25,6 +25,25 @@ const OPENCODE_DB =
 const XAI_CLIENT_SECRETS_URL = 'https://api.x.ai/v1/realtime/client_secrets';
 const GROK_MODEL = 'grok-voice-3.0';
 
+const EXA_KEY_FILE =
+  process.env.EXA_KEY_FILE ||
+  path.join(process.env.HOME || '', '.config', 'opencode', 'exa-api-key');
+const EXA_SEARCH_URL = 'https://api.exa.ai/search';
+const EXA_RATE_LIMIT = 20;
+const EXA_RATE_WINDOW_MS = 60 * 1000;
+const EXA_TIMEOUT_MS = 6 * 1000;
+const EXA_BODY_LIMIT = 8 * 1024;
+const EXA_RECENCY_DAYS = new Map([
+  ['any', 0],
+  ['day', 1],
+  ['week', 7],
+  ['month', 30],
+  ['year', 365],
+]);
+
+const exaHits = [];
+let exaFlight = Promise.resolve();
+
 const HOP_BY_HOP = new Set([
   'connection',
   'proxy-connection',
@@ -226,6 +245,243 @@ async function createGrokSession(model = GROK_MODEL) {
         : expiresAt
       : undefined,
   };
+}
+
+function readExaKey() {
+  try {
+    return fs.readFileSync(EXA_KEY_FILE, 'utf8').trim();
+  } catch {
+    return '';
+  }
+}
+
+function exaRateLimited() {
+  const now = Date.now();
+  while (exaHits.length > 0 && now - exaHits[0] > EXA_RATE_WINDOW_MS) exaHits.shift();
+  if (exaHits.length >= EXA_RATE_LIMIT) return true;
+  exaHits.push(now);
+  return false;
+}
+
+function exaSingleFlight(task) {
+  const run = exaFlight.then(task);
+  exaFlight = run.then(
+    () => {},
+    () => {},
+  );
+  return run;
+}
+
+function readRequestBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let bytes = 0;
+    let settled = false;
+
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+
+    req.on('data', (chunk) => {
+      if (settled) return;
+      bytes += chunk.length;
+      if (bytes > limit) {
+        fail(new Error('Request body too large'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', fail);
+    req.on('aborted', () => fail(new Error('Request aborted')));
+  });
+}
+
+function parseExaSearch(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+
+  for (const key of Object.keys(body)) {
+    if (key !== 'query' && key !== 'results' && key !== 'recency') return null;
+  }
+
+  if (typeof body.query !== 'string') return null;
+  const query = body.query.trim();
+  if (query.length < 1 || query.length > 200) return null;
+
+  let results = 2;
+  if (body.results !== undefined) {
+    if (!Number.isInteger(body.results) || body.results < 1 || body.results > 3) return null;
+    results = body.results;
+  }
+
+  let recency = 'any';
+  if (body.recency !== undefined) {
+    if (typeof body.recency !== 'string' || !EXA_RECENCY_DAYS.has(body.recency)) return null;
+    recency = body.recency;
+  }
+
+  return { query, results, recency };
+}
+
+function collapseWhitespace(value) {
+  return value.replace(/\s+/g, ' ').trim();
+}
+
+function exaPayload({ query, results, recency }) {
+  const payload = {
+    query,
+    numResults: results,
+    contents: { highlights: { numSentences: 2 } },
+  };
+  const days = EXA_RECENCY_DAYS.get(recency);
+  if (days > 0) {
+    payload.startPublishedDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+  }
+  return payload;
+}
+
+function exaRequest(payload, key, signal) {
+  return fetch(EXA_SEARCH_URL, {
+    method: 'POST',
+    headers: {
+      'x-api-key': key,
+      'content-type': 'application/json',
+      accept: 'application/json',
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+}
+
+function shapeExaResults(data, limit) {
+  const items = data && Array.isArray(data.results) ? data.results : [];
+  const shaped = [];
+
+  for (const item of items) {
+    if (shaped.length >= limit) break;
+    if (!item || typeof item !== 'object') continue;
+    if (typeof item.url !== 'string') continue;
+    const url = item.url.trim();
+    if (!url) continue;
+
+    let source = '';
+    try {
+      source = new URL(url).hostname.replace(/^www\./, '');
+    } catch {
+    }
+
+    const title =
+      typeof item.title === 'string' ? collapseWhitespace(item.title).slice(0, 120) : '';
+    const highlight =
+      Array.isArray(item.highlights) && typeof item.highlights[0] === 'string'
+        ? collapseWhitespace(item.highlights[0]).slice(0, 320)
+        : '';
+    const published =
+      typeof item.publishedDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(item.publishedDate.trim())
+        ? item.publishedDate.trim().slice(0, 10)
+        : null;
+
+    shaped.push({ title, source, published, highlight, url });
+  }
+
+  return shaped;
+}
+
+async function handleExaSearch(req, res) {
+  if (req.method !== 'POST') {
+    res.setHeader('allow', 'POST');
+    req.resume();
+    sendJson(res, 405, { error: 'Method not allowed' });
+    return;
+  }
+
+  let body = null;
+  try {
+    const raw = await readRequestBody(req, EXA_BODY_LIMIT);
+    body = JSON.parse(raw.toString('utf8'));
+  } catch {
+    body = null;
+  }
+
+  const parsed = parseExaSearch(body);
+  if (!parsed) {
+    sendJson(res, 400, { error: 'Invalid request' });
+    return;
+  }
+
+  const key = readExaKey();
+  if (!key) {
+    sendJson(res, 503, { error: 'unavailable' });
+    return;
+  }
+
+  if (exaRateLimited()) {
+    sendJson(res, 429, { error: 'rate_limited' });
+    return;
+  }
+
+  const payload = exaPayload(parsed);
+  const controller = new AbortController();
+  req.on('aborted', () => controller.abort());
+  res.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+
+  try {
+    const outcome = await exaSingleFlight(async () => {
+      const started = Date.now();
+      const signal = AbortSignal.any([AbortSignal.timeout(EXA_TIMEOUT_MS), controller.signal]);
+      let response = await exaRequest(payload, key, signal);
+
+      if (payload.startPublishedDate && response.status >= 400 && response.status < 500) {
+        const detail = await response.text();
+        if (/startPublishedDate/i.test(detail)) {
+          delete payload.startPublishedDate;
+          response = await exaRequest(payload, key, signal);
+        }
+      }
+
+      if (!response.ok) {
+        const error = new Error(`upstream ${response.status}`);
+        error.upstreamStatus = response.status;
+        throw error;
+      }
+
+      return { data: await response.json(), ms: Date.now() - started };
+    });
+
+    if (controller.signal.aborted) return;
+    sendJson(res, 200, {
+      results: shapeExaResults(outcome.data, parsed.results),
+      ms: outcome.ms,
+    });
+  } catch (error) {
+    if (controller.signal.aborted) return;
+
+    if (error.name === 'TimeoutError' || error.name === 'AbortError') {
+      console.error('[exa] timeout');
+      sendJson(res, 504, { error: 'timeout' });
+      return;
+    }
+
+    if (error.upstreamStatus === 401 || error.upstreamStatus === 403) {
+      console.error(`[exa] upstream ${error.upstreamStatus}`);
+      sendJson(res, 503, { error: 'unavailable' });
+      return;
+    }
+
+    const detail = error.upstreamStatus
+      ? `upstream ${error.upstreamStatus}`
+      : error.code || error.name || 'request failed';
+    console.error(`[exa] ${detail}`);
+    sendJson(res, 502, { error: 'upstream' });
+  }
 }
 
 function proxyToOpenCode(req, res) {
@@ -453,6 +709,23 @@ const server = http.createServer((req, res) => {
           error: error.message || 'Could not create a Grok voice session.',
         });
       });
+    return;
+  }
+
+  if (pathname === '/local/exa/status') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.setHeader('allow', 'GET, HEAD');
+      req.resume();
+      sendJson(res, 405, { error: 'Method not allowed' });
+      return;
+    }
+
+    sendJson(res, 200, { available: readExaKey().length > 0 });
+    return;
+  }
+
+  if (pathname === '/local/exa/search') {
+    void handleExaSearch(req, res);
     return;
   }
 

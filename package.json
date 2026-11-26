@@ -8,6 +8,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "smoke": "node scripts/smoke.mjs"
   }
 }
