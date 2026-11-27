@@ -228,7 +228,8 @@ ping/pong, and close. No subprotocol or extensions are negotiated, and the socke
 serves this client, so it does not implement UTF-8 validation or permessage-deflate. A
 browser `Origin`, when present, must match the request `Host`. `WebSocketConnection` emits
 `message(data, isBinary)` and `close(code, reason)` and exposes `sendText`, `sendBinary`,
-`ping`, and `close(code, reason)`.
+`ping`, and `close(code, reason)`. Binary frames are dropped rather than buffered past a
+1 MB client backlog, so a stalled phone cannot grow the server heap with audio.
 
 ### `voice-session.js`
 

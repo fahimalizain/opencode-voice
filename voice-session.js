@@ -711,10 +711,11 @@ function createVoiceCall(options) {
 
     try {
       runtime = createRuntime(hooks);
-      if (options.initialSessionId) setFocusFromClient(options.initialSessionId);
+      const preferredFocus = state.focusId || options.initialSessionId;
+      if (preferredFocus) setFocusFromClient(preferredFocus);
       await runtime.init();
       if (state.closed) return;
-      if (options.initialSessionId) setFocusFromClient(options.initialSessionId);
+      if (preferredFocus) setFocusFromClient(preferredFocus);
 
       const transport = await mintSession();
       if (state.closed) return;

@@ -431,6 +431,9 @@ message so the browser can play its earcon), while GPT-Live gets a muted local
 - Grok audio traverses the local proxy: browser ↔ `server.js` ↔ xAI. GPT-Live media goes
   browser ↔ OpenAI directly.
 - Only one Grok voice session is active at a time; a new connection replaces the old one.
+- The local voice socket checks a browser `Origin` against `Host` when the header is
+  present. Requests without `Origin` (non-browser or native clients) are accepted; the
+  tailnet remains the trust boundary.
 - Voice transcripts are rendered in the browser and are not persisted by the proxy or
   OpenCode.
 - The app has no authentication of its own; the tailnet is the trust boundary.

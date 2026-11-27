@@ -8,6 +8,7 @@ const { URL } = require('node:url');
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
+const MAX_CLIENT_BACKLOG = 1024 * 1024;
 
 class WebSocketConnection extends EventEmitter {
   constructor(socket, head) {
@@ -212,6 +213,7 @@ class WebSocketConnection extends EventEmitter {
   }
 
   sendBinary(data) {
+    if (this.socket.writableLength > MAX_CLIENT_BACKLOG) return false;
     return this.sendFrame(0x2, Buffer.from(data));
   }
 

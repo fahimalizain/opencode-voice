@@ -409,7 +409,6 @@ function makeSession(runtime) {
       createVoiceCall({
         client: connection,
         onClosed,
-        initialSessionId: 'ses_a',
         mintSession: async () => ({ url: 'wss://fake/xai', token: 'secret' }),
         createSocket: (url, protocols) => {
           provider = new FakeProvider(url, protocols);
@@ -441,6 +440,7 @@ async function readySession(runtime = fakeRuntime()) {
   await waitFor(() => session.provider().find('session.update').length === 1, 'session.update');
   session.provider().message({ type: 'session.updated' });
   await waitFor(() => session.client.messages('ready').length === 1, 'ready message');
+  assert.equal(runtime.focus, 'ses_a', 'start message should set runtime focus');
   return session;
 }
 
@@ -560,7 +560,6 @@ async function takeoverTest() {
       return createVoiceCall({
         client,
         onClosed,
-        initialSessionId: 'ses_a',
         mintSession: async () => ({ url: 'wss://fake/xai', token: 'secret' }),
         createSocket: () => {
           const provider = new FakeProvider('wss://fake/xai', []);
