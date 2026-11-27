@@ -302,7 +302,7 @@ One confident winner becomes the focus. Two to four close matches return
 | `board` | `status?: todo\|doing\|done\|all`, `query?` | `GET /local/board` |
 | `move_task` | `session?`, `status: todo\|doing\|done\|remove`, `note?`, `why?`, `context?` | `PATCH/DELETE /local/board/{id}` |
 | `new_session` | `task?`, `why?`, `context?`, `project?`, `agent?`, `model?`, `title?`, `start?` | `POST /api/session`, `POST .../prompt`, `PUT /local/board/{id}` |
-| `read_reply` | `session?`, `detail?: brief\|full\|more` | `GET /api/session/{id}/message` |
+| `read_reply` | `session?`, `detail?: brief\|full\|more` | `GET /api/session/{id}/message` (newest assistant turn) |
 | `read_transcript` | `session?`, `detail?: brief\|full\|more` | `GET /api/session/{id}/message` (cursor pages) |
 | `send_message` | `session?`, `text`, `when?: now\|after_current\|hold`, `include_last_search?` | `POST /api/session/{id}/prompt` |
 | `interrupt` | `session?` | `POST /api/session/{id}/interrupt` |
@@ -310,6 +310,11 @@ One confident winner becomes the focus. Two to four close matches return
 | `answer_form` | `ref?`, `answers?`, `submit?`, `cancel?`, `reason?` | `GET/POST /api/session/{id}/form`, `DELETE .../{formID}` |
 | `web_search` | `query`, `recency?`, `results?` | `POST /local/exa/search` |
 | `end_call` | — | local `endCall()`, delayed 2.5 s |
+
+`read_reply` stops at the most recent user message, so a steer starts a new reply.
+`read_transcript` reads both sides from the oldest available turn, pages newest-first,
+skips reasoning and tool parts, and chunks long conversations. Both share one
+continuation cursor, so `detail=more` resumes whichever read ran last.
 
 ### Extended tools
 

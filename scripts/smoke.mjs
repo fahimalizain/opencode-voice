@@ -183,7 +183,6 @@ const transcriptEnv = {
       throw new Error(`unexpected path ${path}`);
     }
     if (path.includes('cursor=')) return { data: transcriptPageTwo, cursor: {} };
-    if (path.includes('limit=1&')) return { data: [transcriptPageOne[0]], cursor: {} };
     return { data: transcriptPageOne, cursor: { next: 'cursor-two' } };
   },
   refs: new VoiceCore.Refs(),
@@ -235,6 +234,28 @@ assert.ok(
   'cursor must not be combined with order',
 );
 
+const transcriptDone = await VoiceToolsObserve.run(
+  'read_transcript',
+  { detail: 'more' },
+  transcriptEnv,
+);
+assert.equal(transcriptDone.kind, 'transcript');
+assert.equal(transcriptDone.remaining, 0);
+assert.match(transcriptDone.say, /whole transcript/);
+
+transcriptPageOne[0].content[0].text = 'Newest answer. Brand new answer.';
+const transcriptNew = await VoiceToolsObserve.run(
+  'read_transcript',
+  { detail: 'more' },
+  transcriptEnv,
+);
+assert.equal(transcriptNew.remaining, 0);
+assert.match(transcriptNew.text, /Brand new answer\./);
+assert.ok(
+  !transcriptNew.text.includes('Oldest question.'),
+  'appended transcript text should not replay the whole read',
+);
+
 const transcriptBrief = await VoiceToolsObserve.run(
   'read_transcript',
   { session: 'transcript demo', detail: 'brief' },
@@ -251,6 +272,7 @@ const longPage = [
   { id: 'msg_l2', type: 'assistant', time: { created: 2 }, content: [{ type: 'text', text: longText }] },
   { id: 'msg_l1', type: 'user', time: { created: 1 }, text: 'Read this back.' },
 ];
+let longNow = 2_000_000;
 const longEnv = {
   get: async (path) => {
     if (path === '/api/session/active') return { data: [] };
@@ -262,7 +284,7 @@ const longEnv = {
   currentId: () => 'ses_long',
   focusId: () => 'ses_long',
   setFocus: () => {},
-  now: () => 2_000_000,
+  now: () => longNow,
 };
 longEnv.resolver = VoiceCore.createResolver({
   sessions: longEnv.sessions,
@@ -282,6 +304,31 @@ assert.equal(longSecond.kind, 'transcript');
 assert.equal(longSecond.remaining, 0);
 assert.match(longSecond.text, /THE-END/, 'more should continue the transcript chunk');
 assert.ok(!longFirst.text.includes('THE-END'), 'first chunk should not include the end');
+
+const longAgain = await VoiceToolsObserve.run(
+  'read_transcript',
+  { session: 'long transcript', detail: 'full' },
+  longEnv,
+);
+assert.ok(longAgain.remaining > 0, 'long transcript should restart a read');
+const crossTool = await VoiceToolsObserve.run(
+  'read_reply',
+  { session: 'long transcript', detail: 'more' },
+  longEnv,
+);
+assert.equal(crossTool.kind, 'transcript', 'read_reply more should continue the last transcript read');
+assert.match(crossTool.text, /THE-END/);
+
+await VoiceToolsObserve.run(
+  'read_transcript',
+  { session: 'long transcript', detail: 'full' },
+  longEnv,
+);
+longNow += 11 * 60_000;
+const expired = await VoiceToolsObserve.run('read_transcript', { detail: 'more' }, longEnv);
+assert.equal(expired.kind, 'transcript');
+assert.match(expired.say, /expired/);
+assert.ok(expired.remaining > 0, 'expired cursor should restart from the beginning');
 
 const hugeSessions = [
   { id: 'ses_huge', title: 'Huge transcript', directory: '/p/huge', updated: 1, busy: false, outcome: '' },
@@ -323,6 +370,103 @@ assert.ok(huge.ok, 'truncated transcript should still read');
 assert.equal(huge.counts.truncated, true);
 assert.equal(huge.counts.omittedTurns, 1);
 assert.match(huge.say, /partway/);
+
+const capSessions = [
+  { id: 'ses_cap', title: 'Capped transcript', directory: '/p/cap', updated: 1, busy: false, outcome: '' },
+];
+const capPages = Array.from({ length: 5 }, (_, page) =>
+  Array.from({ length: 200 }, (_, index) => {
+    const n = page * 200 + index;
+    return n % 2
+      ? { id: `msg_cap_u${n}`, type: 'user', text: `cap user ${n}` }
+      : { id: `msg_cap_a${n}`, type: 'assistant', content: [{ type: 'text', text: `cap assistant ${n}` }] };
+  }),
+);
+const capEnv = {
+  get: async (path) => {
+    if (path === '/api/session/active') return { data: [] };
+    if (!path.startsWith('/api/session/ses_cap/message')) {
+      throw new Error(`unexpected path ${path}`);
+    }
+    const match = /[?&]cursor=cap-(\d+)/.exec(path);
+    const page = match ? Number(match[1]) : 0;
+    return { data: capPages[page] || [], cursor: page < capPages.length ? { next: `cap-${page + 1}` } : {} };
+  },
+  refs: new VoiceCore.Refs(),
+  sessions: () => capSessions,
+  currentId: () => 'ses_cap',
+  focusId: () => 'ses_cap',
+  setFocus: () => {},
+  now: () => 4_000_000,
+};
+capEnv.resolver = VoiceCore.createResolver({
+  sessions: capEnv.sessions,
+  focusId: capEnv.focusId,
+  refs: capEnv.refs,
+});
+
+const capped = await VoiceToolsObserve.run(
+  'read_transcript',
+  { session: 'capped transcript', detail: 'full' },
+  capEnv,
+);
+assert.equal(capped.counts.scanned, 1_000);
+assert.equal(capped.counts.turns, 1_000);
+assert.equal(capped.counts.truncated, true);
+assert.equal(capped.counts.omittedTurns, 0);
+assert.ok(capped.remaining > 0, 'capped transcript should still chunk');
+
+const emptySessions = [
+  { id: 'ses_empty', title: 'Empty session', directory: '/p/empty', updated: 1, busy: false, outcome: '' },
+  { id: 'ses_tools', title: 'Tool only', directory: '/p/tools', updated: 1, busy: false, outcome: '' },
+];
+const emptyEnv = {
+  get: async (path) => {
+    if (path === '/api/session/active') return { data: [] };
+    if (path.startsWith('/api/session/ses_empty/message')) return { data: [], cursor: {} };
+    if (path.startsWith('/api/session/ses_tools/message')) {
+      return {
+        data: [
+          {
+            id: 'msg_e2',
+            type: 'assistant',
+            content: [
+              { type: 'reasoning', text: 'hidden reasoning' },
+              { type: 'tool', name: 'bash', state: { status: 'completed' } },
+            ],
+          },
+          { id: 'msg_e1', type: 'synthetic', text: 'hidden system text' },
+        ],
+        cursor: {},
+      };
+    }
+    throw new Error(`unexpected path ${path}`);
+  },
+  refs: new VoiceCore.Refs(),
+  sessions: () => emptySessions,
+  currentId: () => 'ses_empty',
+  focusId: () => 'ses_empty',
+  setFocus: () => {},
+  now: () => 5_000_000,
+};
+emptyEnv.resolver = VoiceCore.createResolver({
+  sessions: emptyEnv.sessions,
+  focusId: emptyEnv.focusId,
+  refs: emptyEnv.refs,
+});
+
+const emptyRead = await VoiceToolsObserve.run(
+  'read_transcript',
+  { session: 'empty session', detail: 'full' },
+  emptyEnv,
+);
+assert.match(emptyRead.say, /no messages yet/);
+const toolOnly = await VoiceToolsObserve.run(
+  'read_transcript',
+  { session: 'tool only', detail: 'full' },
+  emptyEnv,
+);
+assert.match(toolOnly.say, /no conversation text yet/);
 
 const replyFull = await VoiceToolsObserve.run(
   'read_reply',

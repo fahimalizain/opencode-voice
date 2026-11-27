@@ -76,7 +76,7 @@
       type: 'function',
       name: 'read_reply',
       description:
-        'Read the newest assistant reply from a session. Use detail more to continue a full read.',
+        'Read the newest assistant reply from a session, stopping at the most recent user message. Use read_transcript for earlier turns, and more to continue.',
       tier: 'core',
       parameters: {
         type: 'object',
@@ -1106,13 +1106,12 @@
     return { state, expired: false };
   }
 
-  function rememberRead(id, kind, text, offset, now, lastMessageId, extra) {
+  function rememberRead(id, kind, text, offset, now, extra) {
     readCursors.set(id, {
       kind,
       text,
       offset,
       at: now,
-      lastMessageId: lastMessageId || '',
       extra: extra || {},
     });
   }
@@ -1166,7 +1165,7 @@
     const budget = Math.max(80, 330 - prefix.length - suffix.length - lead.length);
     const snippet = firstSentences(plainSpeech(chunk, CHUNK), 2, budget);
 
-    rememberRead(row.id, kind, text, next, now, opts.lastMessageId, opts.extra);
+    rememberRead(row.id, kind, text, next, now, opts.extra);
 
     const payload = {
       session: sessionView(row, ref, working, now, currentOf(env)),
@@ -1176,7 +1175,8 @@
       remaining,
     };
     if (opts.extra && Object.keys(opts.extra).length) payload.counts = opts.extra;
-    return okWith(`${lead}${prefix}${asSentence(snippet)}${suffix}`, refs, payload);
+    const say = VC.sentenceTrim(`${lead}${prefix}${asSentence(snippet)}${suffix}`, 350);
+    return okWith(say, refs, payload);
   }
 
   function transcriptTurn(message) {
@@ -1202,7 +1202,6 @@
     let cursor = '';
     let scanned = 0;
     let hasEarlier = false;
-    let lastMessageId = '';
     const seen = new Set();
 
     for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
@@ -1213,9 +1212,6 @@
       const batch = listData(body);
       hasEarlier = false;
       if (!batch.length) break;
-      if (!lastMessageId && batch[0] && typeof batch[0].id === 'string') {
-        lastMessageId = batch[0].id;
-      }
       for (const message of batch) {
         scanned += 1;
         const turn = transcriptTurn(message);
@@ -1233,7 +1229,7 @@
       hasEarlier = true;
     }
 
-    return { newestFirst, scanned, hasEarlier, lastMessageId };
+    return { newestFirst, scanned, hasEarlier };
   }
 
   function chronologicalTurns(newestFirst) {
@@ -1269,7 +1265,6 @@
     return {
       text: transcriptText(turns),
       turns,
-      lastMessageId: fetched.lastMessageId,
       extra: {
         scanned: fetched.scanned,
         turns: turns.length,
@@ -1283,22 +1278,12 @@
     const messages = await newestReplyMessages(env, id);
     return {
       text: fullReply(messages.map((message) => message.text)),
-      lastMessageId: messages.length ? messages[0].id : '',
       extra: {},
     };
   }
 
-  async function newestMessageId(env, id) {
-    const body = await env.get(
-      `/api/session/${encodeURIComponent(id)}/message?limit=1&order=desc`,
-    );
-    const row = listData(body)[0];
-    return row && typeof row.id === 'string' ? row.id : '';
-  }
-
-  async function newestReplyId(env, id) {
-    const messages = await newestReplyMessages(env, id);
-    return messages.length ? messages[0].id : '';
+  function loadRead(env, id, kind) {
+    return kind === 'transcript' ? loadTranscript(env, id) : loadReply(env, id);
   }
 
   function truncationLead(extra) {
@@ -1335,12 +1320,29 @@
     return parts.join(' ') || 'The conversation has no readable text yet.';
   }
 
+  function finishedRead(env, row, refs, ref, now, working, state, extra) {
+    const counts = extra && Object.keys(extra).length ? extra : state.extra;
+    const payload = {
+      session: sessionView(row, ref, working, now, currentOf(env)),
+      kind: state.kind,
+      detail: 'more',
+      remaining: 0,
+    };
+    if (counts && Object.keys(counts).length) payload.counts = counts;
+    const done =
+      state.kind === 'transcript'
+        ? counts && counts.truncated
+          ? "That's all I can read; the earlier part was too long."
+          : "That's the whole transcript."
+        : "That's all.";
+    return okWith(done, refs, payload);
+  }
+
   async function loadAndChunk(env, row, refs, ref, kind, detail, now, working, options) {
     const opts = options && typeof options === 'object' ? options : {};
     let loaded;
     try {
-      loaded =
-        kind === 'transcript' ? await loadTranscript(env, row.id) : await loadReply(env, row.id);
+      loaded = await loadRead(env, row.id, kind);
     } catch (error) {
       return VC.fail(
         errorSay(
@@ -1375,7 +1377,6 @@
     const lead = [opts.lead, truncationLead(loaded.extra)].filter(Boolean).join(' ');
     return chunkRead(env, row, refs, ref, kind, detail, loaded.text, 0, now, working, {
       lead,
-      lastMessageId: loaded.lastMessageId,
       extra: loaded.extra,
     });
   }
@@ -1388,42 +1389,46 @@
     if (state) {
       const offset = Math.min(state.offset || 0, state.text.length);
       if (offset < state.text.length) {
+        const lead =
+          state.kind === 'transcript' && state.offset === 0
+            ? ['From the start:', truncationLead(state.extra)].filter(Boolean).join(' ')
+            : '';
         return chunkRead(env, row, refs, ref, state.kind, 'more', state.text, offset, now, working, {
-          lastMessageId: state.lastMessageId,
+          lead,
           extra: state.extra,
         });
       }
 
-      let latest = state.lastMessageId;
+      let loaded = null;
       try {
-        latest =
-          state.kind === 'transcript'
-            ? await newestMessageId(env, row.id)
-            : await newestReplyId(env, row.id);
+        loaded = await loadRead(env, row.id, state.kind);
       } catch {
-        latest = state.lastMessageId;
+        loaded = null;
       }
-      if (latest && latest !== state.lastMessageId) {
-        readCursors.delete(row.id);
-        return loadAndChunk(env, row, refs, ref, state.kind, 'more', now, working, {
-          lead: 'There are newer messages, so I started again.',
+      if (!loaded || !loaded.text || loaded.text === state.text) {
+        return finishedRead(env, row, refs, ref, now, working, state, loaded && loaded.extra);
+      }
+      if (loaded.text.startsWith(state.text)) {
+        let next = state.text.length;
+        while (next < loaded.text.length && /\s/.test(loaded.text[next])) next += 1;
+        if (next >= loaded.text.length) {
+          return finishedRead(env, row, refs, ref, now, working, state, loaded.extra);
+        }
+        return chunkRead(env, row, refs, ref, state.kind, 'more', loaded.text, next, now, working, {
+          extra: loaded.extra,
         });
       }
 
-      const payload = {
-        session: sessionView(row, ref, working, now, currentOf(env)),
-        kind: state.kind,
-        detail: 'more',
-        remaining: 0,
-      };
-      if (state.extra && Object.keys(state.extra).length) payload.counts = state.extra;
-      const done =
+      const lead =
         state.kind === 'transcript'
-          ? state.extra && state.extra.truncated
-            ? "That's all I can read; the earlier part was too long."
-            : "That's the whole transcript."
-          : "That's all.";
-      return okWith(done, refs, payload);
+          ? ['There are newer messages, so I started again.', truncationLead(loaded.extra)]
+              .filter(Boolean)
+              .join(' ')
+          : 'There is a newer reply, so I started again.';
+      return chunkRead(env, row, refs, ref, state.kind, 'more', loaded.text, 0, now, working, {
+        lead,
+        extra: loaded.extra,
+      });
     }
 
     return loadAndChunk(env, row, refs, ref, fallbackKind, 'more', now, working, {
@@ -1473,10 +1478,9 @@
     }
 
     const text = fullReply(messages.map((message) => message.text));
-    const lastMessageId = messages[0].id;
 
     if (detail === 'brief') {
-      rememberRead(row.id, 'reply', text, 0, now, lastMessageId, {});
+      rememberRead(row.id, 'reply', text, 0, now, {});
       const title = sessionSpeech(row, 60);
       const snippet = firstSentences(plainSpeech(messages[0].text, 2_500), 2, 270);
       return okWith(`${title} says: ${asSentence(snippet)}`, refs, {
@@ -1486,9 +1490,7 @@
       });
     }
 
-    return chunkRead(env, row, refs, ref, 'reply', 'full', text, 0, now, working, {
-      lastMessageId,
-    });
+    return chunkRead(env, row, refs, ref, 'reply', 'full', text, 0, now, working);
   }
 
   async function readTranscript(args, env) {
@@ -1511,17 +1513,22 @@
     if (detail === 'more') pruneCursors(now, row.id);
     else pruneCursors(now);
 
-    const active = await activeIds(env).catch(() => null);
-    const working = row.busy || Boolean(active && active.has(row.id));
-
-    if (detail === 'more') return moreRead(env, row, refs, ref, now, working, 'transcript');
-
-    let loaded;
-    try {
-      loaded = await loadTranscript(env, row.id);
-    } catch (error) {
-      return VC.fail(errorSay(error, 'I could not read that transcript.'));
+    if (detail === 'more') {
+      const active = await activeIds(env).catch(() => null);
+      const working = row.busy || Boolean(active && active.has(row.id));
+      return moreRead(env, row, refs, ref, now, working, 'transcript');
     }
+
+    const [activeResult, transcriptResult] = await Promise.allSettled([
+      activeIds(env),
+      loadTranscript(env, row.id),
+    ]);
+    const working =
+      row.busy || (activeResult.status === 'fulfilled' && activeResult.value.has(row.id));
+    if (transcriptResult.status === 'rejected') {
+      return VC.fail(errorSay(transcriptResult.reason, 'I could not read that transcript.'));
+    }
+    const loaded = transcriptResult.value;
 
     if (!loaded.turns.length) {
       let empty = loaded.extra.scanned
@@ -1537,7 +1544,7 @@
     }
 
     if (detail === 'brief') {
-      rememberRead(row.id, 'transcript', loaded.text, 0, now, loaded.lastMessageId, loaded.extra);
+      rememberRead(row.id, 'transcript', loaded.text, 0, now, loaded.extra);
       const snippet = briefTranscript(loaded.turns, working);
       return okWith(VC.sentenceTrim(snippet, 340), refs, {
         session: sessionView(row, ref, working, now, currentOf(env)),
@@ -1549,7 +1556,6 @@
 
     return chunkRead(env, row, refs, ref, 'transcript', 'full', loaded.text, 0, now, working, {
       lead: truncationLead(loaded.extra),
-      lastMessageId: loaded.lastMessageId,
       extra: loaded.extra,
     });
   }
