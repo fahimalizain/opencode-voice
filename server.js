@@ -9,6 +9,10 @@ const path = require('node:path');
 const { URL } = require('node:url');
 const { DatabaseSync } = require('node:sqlite');
 
+const { attachVoiceWebSocket } = require('./voice-ws');
+const { createVoiceCall, createVoiceHub } = require('./voice-session');
+const { createToolRuntime } = require('./tool-runtime');
+
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const HOST = '127.0.0.1';
@@ -127,7 +131,7 @@ const CSP = [
   "script-src 'self'",
   "style-src 'self'",
   "font-src 'self'",
-  "connect-src 'self' wss://api.x.ai",
+  "connect-src 'self'",
 ].join('; ');
 
 function connectionTokens(headers) {
@@ -1140,26 +1144,6 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  if (pathname === '/local/grok/session') {
-    if (req.method !== 'POST') {
-      res.setHeader('allow', 'POST');
-      req.resume();
-      sendJson(res, 405, { error: 'Method not allowed' });
-      return;
-    }
-
-    req.resume();
-    createGrokSession(GROK_MODEL)
-      .then((transport) => sendJson(res, 200, { transport }))
-      .catch((error) => {
-        console.error(`[grok] ${error.message}`);
-        sendJson(res, 502, {
-          error: error.message || 'Could not create a Grok voice session.',
-        });
-      });
-    return;
-  }
-
   if (pathname === '/local/exa/status') {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.setHeader('allow', 'GET, HEAD');
@@ -1195,6 +1179,31 @@ const server = http.createServer((req, res) => {
   void serveStatic(req, res);
 });
 
+const voiceHub = createVoiceHub({
+  log: (message) => console.log(message),
+  createCall: (client, { onClosed }) =>
+    createVoiceCall({
+      client,
+      onClosed,
+      model: GROK_MODEL,
+      mintSession: () => createGrokSession(GROK_MODEL),
+      createRuntime: (callbacks) =>
+        createToolRuntime({
+          baseUrl: `http://${HOST}:${(server.address() && server.address().port) || PORT}`,
+          searchAvailable: readExaKey().length > 0,
+          callbacks,
+          log: (message) => console.log(message),
+        }),
+      log: (message) => console.log(message),
+    }),
+});
+
+attachVoiceWebSocket(server, {
+  path: '/local/voice',
+  onConnection: (connection) => voiceHub.attach(connection),
+  log: (message) => console.log(message),
+});
+
 server.on('clientError', (error, socket) => {
   if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
   else socket.destroy();
@@ -1219,6 +1228,7 @@ server.listen(PORT, HOST, () => {
 
 function shutdown(signal) {
   console.log(`[server] ${signal}, shutting down`);
+  voiceHub.close();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 3000).unref();
 }

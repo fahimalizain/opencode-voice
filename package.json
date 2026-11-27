@@ -12,6 +12,7 @@
   },
   "scripts": {
     "start": "node server.js",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "voice-smoke": "node scripts/voice-smoke.mjs"
   }
 }

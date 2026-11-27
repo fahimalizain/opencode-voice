@@ -1,8 +1,9 @@
 # Voice protocol
 
 This app ports the minimal voice client from OpenCode v2.2.5's desktop app
-(`packages/app/src/voice/*`) and adds a Grok Voice WebSocket path. The upstream code is
-the reference for GPT-Live edge cases; this document records what this client depends on.
+(`packages/app/src/voice/*`) and adds a server-owned Grok Voice WebSocket path. The
+upstream code is the reference for GPT-Live edge cases; this document records what this
+client depends on.
 
 ## Engines
 
@@ -29,8 +30,8 @@ OpenCode server. `/local/*` routes are handled by the proxy itself and are not f
 | `PUT` | `/local/board/{sessionID}` | Add a session to the board |
 | `PATCH` | `/local/board/{sessionID}` | Move or annotate a card |
 | `DELETE` | `/local/board/{sessionID}` | Remove a card without touching the session |
+| `GET` (Upgrade) | `/local/voice` | Server-owned Grok voice WebSocket |
 | `POST` | `/api/experimental/voice/session` | Create a server-brokered GPT-Live session |
-| `POST` | `/local/grok/session` | Mint a short-lived xAI realtime token |
 | `GET` | `/api/session?limit=30&order=desc&parentID=null&archived=false` | Recent top-level sessions |
 | `GET` | `/api/session/active` | Sessions whose agent is running now |
 | `GET` | `/api/session/{id}` | One session's metadata |
@@ -47,7 +48,7 @@ OpenCode server. `/local/*` routes are handled by the proxy itself and are not f
 The voice endpoints live under the experimental API. REST responses are mostly wrapped in
 `{ "data": ... }`.
 
-## Grok Voice (WebSocket)
+## Grok Voice (server-owned WebSocket)
 
 ### Availability
 
@@ -58,97 +59,104 @@ API-key credentials, not OAuth.
 
 ### Server token broker
 
-`POST /local/grok/session` with `{ "model": "grok-voice-3.0" }` returns:
-
-```json
-{
-  "transport": {
-    "type": "websocket",
-    "url": "wss://api.x.ai/v1/realtime?model=grok-voice-3.0",
-    "token": "<ephemeral xAI client secret>",
-    "expiresAt": 1790000000000
-  }
-}
-```
-
-The proxy reads the current xAI `oauth` access token from OpenCode's SQLite database
-(`~/.local/share/opencode/opencode.db`) and calls
+The browser never receives an xAI token and never connects to xAI. When a local voice
+session starts, `server.js` reads the current xAI `oauth` access token from OpenCode's
+SQLite database (`~/.local/share/opencode/opencode.db`), calls
 `https://api.x.ai/v1/realtime/client_secrets` with
-`{ "expires_after": { "seconds": 600 } }`. Only the returned ephemeral token is sent to the
-browser. The app never writes credentials; OpenCode is expected to keep the OAuth access
-token refreshed. If the stored token has expired, the xAI call fails; the app does not
-switch engines mid-call, so start a new call after the credential is refreshed or use
-GPT-Live.
+`{ "expires_after": { "seconds": 600 } }`, and opens
+`wss://api.x.ai/v1/realtime?model=grok-voice-3.0` with the
+`xai-client-secret.<ephemeral token>` subprotocol. The app never writes credentials.
+OpenCode is expected to keep the OAuth access token refreshed. If it has expired, the xAI
+call fails; the app does not switch engines mid-call.
 
-### Browser connection
+### Local voice WebSocket
 
-```js
-const ws = new WebSocket(transport.url, [`xai-client-secret.${transport.token}`]);
-```
+`GET /local/voice` with `Upgrade: websocket` is handled by `server.js` (hand-rolled RFC
+6455, no extensions). It is not proxied to OpenCode. The browser uses `wss://` when the
+page is HTTPS.
 
-On open, send a session update:
+The first client message must be:
 
 ```json
-{
-  "type": "session.update",
-  "session": {
-    "instructions": "<voice + delegator instructions>",
-    "voice": "eve",
-    "turn_detection": { "type": "server_vad" },
-    "tools": [
-      {
-        "type": "function",
-        "name": "list_sessions",
-        "description": "...",
-        "parameters": { "type": "object", "properties": {}, "required": [] }
-      }
-    ],
-    "audio": {
-      "input": { "format": { "type": "audio/pcm", "rate": 24000 } },
-      "output": { "format": { "type": "audio/pcm", "rate": 24000 } }
-    }
-  }
-}
+{ "type": "start", "sessionId": "ses_..." }
 ```
 
-### Audio
+`sessionId` is the viewed session; it seeds the instructions and tool focus. The server
+mints the xAI session and replies when xAI accepts the session update.
 
-- Capture with Web Audio, resample the microphone to 24 kHz, convert to signed 16-bit
-  PCM, base64-encode, and send:
-  `{ "type": "input_audio_buffer.append", "audio": "<base64>" }`.
-- Output arrives as base64 PCM in `response.output_audio.delta`. Decode it, schedule it
-  with `AudioBufferSourceNode`, and stop scheduled sources on barge-in.
+Client to server:
 
-### Events used
-
-| Event | Meaning |
+| Message | Meaning |
 | --- | --- |
-| `session.updated` | Session configuration accepted; call is ready |
-| `input_audio_buffer.speech_started` | User started speaking; stop playback and cancel the active response |
-| `conversation.item.input_audio_transcription.delta` | User transcript delta |
-| `conversation.item.input_audio_transcription.completed` | Final user transcript |
-| `response.output_audio_transcript.delta` | Assistant transcript delta |
-| `response.output_audio_transcript.done` | Final assistant transcript |
-| `response.output_audio.delta` | Base64 PCM output chunk |
-| `response.created` | Assistant response started |
-| `response.output_item.done` | Completed item; collect `function_call` items |
-| `response.function_call_arguments.done` | Function call arguments |
-| `response.done` | Response finished; run collected tool calls |
-| `session.closed` | Session ended |
-| `error` | Provider error |
+| `{ "type": "start", "sessionId" }` | Begin the call for the viewed session |
+| `{ "type": "focus", "sessionId" }` | The user tapped another card |
+| `{ "type": "stop" }` | End the call |
+| binary frame | Raw PCM16 little-endian, 24 kHz, mono microphone audio |
+| close frame | End the call |
 
-Some xAI builds use `response.audio.delta` / `response.audio_transcript.*`; the client
-accepts both names.
+Server to client:
+
+| Message | Meaning |
+| --- | --- |
+| `{ "type": "ready", "model" }` | xAI accepted the session; start sending mic audio |
+| `{ "type": "speech_started" }` | Barge-in; stop all scheduled output immediately |
+| `{ "type": "transcript", "role", "delta" }` | User or assistant caption delta |
+| `{ "type": "activity", "text" }` | Status line; an empty string clears it |
+| `{ "type": "notice", "say" }` | A background notice is being injected; play the earcon |
+| `{ "type": "focus", "sessionId" }` | A tool changed the focused session |
+| `{ "type": "end_call" }` | The model said goodbye; end the call locally |
+| `{ "type": "error", "message" }` | Fatal call error; a close follows |
+| binary frame | Raw PCM16 little-endian, 24 kHz, mono assistant audio |
+
+The browser schedules output with `AudioBufferSourceNode` and tracks a next-start time.
+On `speech_started` it stops every scheduled source and resets the clock.
+
+### Single active session
+
+`voice-session.js` keeps one active call in a hub. Attaching a new WebSocket closes the
+old client with WebSocket code `4001` and reason `replaced` (plus a final `error`
+message), tears down the old xAI socket, notifier, tool runner, timers, and audio, then
+installs the new call. A connection that never sends `start` is closed after 15 seconds.
+A new call therefore never waits for a stale one to expire.
+
+### xAI events handled on the server
+
+| xAI event | Server action |
+| --- | --- |
+| `session.updated` | Send `ready` to the browser, start the notice loop |
+| `input_audio_buffer.speech_started` | Forward `speech_started`, cancel the active response, abort read-only tools |
+| `conversation.item.input_audio_transcription.delta` / `.completed` | Update the user transcript, forward caption deltas |
+| `response.output_audio_transcript.delta` / `.done` (and `response.audio_transcript.*`) | Update the assistant transcript, forward deltas |
+| `response.output_audio.delta` (and `response.audio.delta`) | Base64-decode and send a binary PCM frame |
+| `response.created` | Mark a response active |
+| `response.output_item.done` | Collect `function_call` items |
+| `response.function_call_arguments.done` | Collect the call if the item did not include arguments |
+| `response.done` | Run collected calls, then request a follow-up response |
+| `session.closed` | Close the call with an error |
+| `error` | Ignore active-response collisions; otherwise fail the call |
+
+The assistant audio format is negotiated as `audio/pcm` at 24 kHz. Incoming browser
+binary frames are base64-encoded into
+`{ "type": "input_audio_buffer.append", "audio": "..." }`. Up to 96 KB of microphone
+audio is buffered before the provider is ready.
 
 ### Tool loop
 
 1. Collect function calls from `response.output_item.done`,
    `response.function_call_arguments.done`, and `response.done`.
-2. Run them serially.
+2. Run them serially in the server tool runtime.
 3. For each result send:
    `{ "type": "conversation.item.create", "item": { "type": "function_call_output", "call_id": "...", "output": "..." } }`.
-4. Send `{ "type": "response.create" }`.
+4. Send `{ "type": "response.create" }` unless the user spoke during the round, a
+   notice is in flight, or the response was aborted.
 5. On barge-in, send `{ "type": "response.cancel" }`.
+
+### Instruction refresh
+
+The server builds the Grok instructions from the shared prompt module plus the board
+digest, viewed-session title, pending notice counts, and recent conversation tail. When
+the focused session or board digest changes it sends a new `session.update`, at most once
+per 15 seconds and only between responses, tool rounds, and notice turns.
 
 ## GPT-Live (WebRTC)
 
@@ -239,8 +247,14 @@ Client to server, each with a UUID `event_id`:
 
 ## Tools
 
-Tools run in the browser (`public/tools-*.js`) and are exposed to the model as JSON
-function definitions built by `toolDefinitions(engine)` in `public/app.js`:
+The same dependency-free modules (`public/tools-*.js`) run in both places:
+
+- **Grok:** `tool-runtime.js` loads them into a `node:vm` context and executes them on the
+  server. The tool env's HTTP methods loop back to `http://127.0.0.1:<port>`, so the
+  existing `/api/*` Basic-auth proxy is still the only credential holder.
+- **GPT-Live:** `public/app.js` runs them in the browser with the same env shape.
+
+Definitions:
 
 - `core` tools go to both engines.
 - `extended` tools go only to the GPT-Live delegator.
@@ -261,11 +275,14 @@ Every tool returns a speech-shaped object, JSON-encoded for the model:
 
 `say` is a finished spoken sentence (≤ 350 chars, no IDs, URLs, markdown, or code). The
 model paraphrases it. `refs` maps short tokens (`s1`, `p1`, `f1`, `w1`) to real IDs or
-URLs and never leaves the browser. `also` carries a pending announcement.
+URLs. For Grok the ref table stays in the server process; for GPT-Live it stays in the
+browser. `also` carries a pending announcement, and `tool-runtime.js` scrubs the encoded
+result exactly like the browser does.
 
 ### Session arguments
 
-Every `session` argument is free text, not an ID. The browser resolves, in order:
+Every `session` argument is free text, not an ID. The active resolver (server for Grok,
+browser for GPT-Live) resolves, in order:
 
 1. a ref token (`s1`),
 2. an empty string or pronoun (`this`, `it`, `here`) → the focused session,
@@ -341,9 +358,10 @@ makes the proxy take that text, clear it, send it with `delivery: "steer"`, and 
 the new message and the old one. `start` defaults to true when a task is given.
 
 The board emits a compact digest (≤240 characters, no IDs) into both engines' instructions:
-`Board: in progress: Auth refactor (working); to do: Docs pass +2; done 4.` Grok gets a full
-`session.update` two seconds after a board change when no response or tool round is active;
-GPT-Live reuses `updateDelegatorContext()`.
+`Board: in progress: Auth refactor (working); to do: Docs pass +2; done 4.` The Grok
+server sends a full `session.update` when the digest or focused session changes, at most
+once per 15 seconds and only between responses and tool rounds; GPT-Live reuses the
+browser's `updateDelegatorContext()`.
 
 The web UI replaces the old session picker with three columns on desktop and a segmented
 control on mobile. Tapping a card focuses it for voice; `⋯` moves or removes it; untracked
@@ -354,8 +372,9 @@ recent sessions appear under a collapsed "Other recent sessions" list with an Ad
 `answer_permission` never sends `always`. Low-risk actions commit in one phase. Medium and
 high risk use two phases:
 
-1. Without `confirm`, the browser records the request ID, decision, timestamp, and the
-   current transcript mark, then returns `needs: "confirm"` with a read-back.
+1. Without `confirm`, the active runtime (server for Grok, browser for GPT-Live) records
+   the request ID, decision, timestamp, and the current transcript mark, then returns
+   `needs: "confirm"` with a read-back.
 2. With `confirm`, it commits only when the arm is under 60 s old, the ID and decision
    match, and the transcript since the mark contains an affirmative word and no negator.
    Otherwise it refuses.
@@ -390,9 +409,16 @@ reconciles `GET /api/permission/request`, `GET /api/session/active`, and
 | watched session leaves the active set | `finished` / `failed` | 2 |
 | a request disappears unanswered | silent record | 3 |
 
+For Grok the notifier runs on the server, inside the same `node:vm` context as the tool
+modules. A small `EventSource` shim in `tool-runtime.js` reads the SSE response with
+`fetch`; if the stream drops, the notifier's existing polling fallback takes over. The
+browser does not run a second delivering notifier during a Grok call. GPT-Live keeps the
+browser notifier.
+
 Delivery is gated on no active response, no tool round in flight, no user speech for 1.5 s,
 and no assistant audio for 0.8 s. Notices piggyback on the next tool result as `also`;
-otherwise Grok receives a `[notice]` conversation item and GPT-Live gets a muted local
+otherwise the Grok server injects a `[notice]` conversation item (and sends a `notice`
+message so the browser can play its earcon), while GPT-Live gets a muted local
 `speechSynthesis` line. Modes are `all`, `blocking_only`, and `off` with an optional expiry.
 
 ## Constraints
@@ -402,6 +428,9 @@ otherwise Grok receives a `[notice]` conversation item and GPT-Live gets a muted
 - Grok Voice depends on OpenCode's xAI OAuth credential and SQLite schema. An OpenCode
   upgrade can break the token broker. The app does not refresh the OAuth token itself; an
   expired token makes Grok unavailable until OpenCode refreshes it.
+- Grok audio traverses the local proxy: browser ↔ `server.js` ↔ xAI. GPT-Live media goes
+  browser ↔ OpenAI directly.
+- Only one Grok voice session is active at a time; a new connection replaces the old one.
 - Voice transcripts are rendered in the browser and are not persisted by the proxy or
   OpenCode.
 - The app has no authentication of its own; the tailnet is the trust boundary.

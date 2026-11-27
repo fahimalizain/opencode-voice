@@ -1,5 +1,9 @@
 # Third-party notices
 
+This project has no npm runtime dependencies. The local WebSocket server in
+`voice-ws.js` is original code (RFC 6455 handshake and frame handling); it does not use a
+third-party WebSocket library.
+
 ## OpenCode
 
 Portions of the GPT-Live voice client (WebRTC setup, data-channel event handling, tool

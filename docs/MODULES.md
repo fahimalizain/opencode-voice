@@ -1,19 +1,26 @@
-# Browser module contracts
+# Module contracts
 
-`public/app.js` is the integrator. Tool behaviour lives in small, dependency-free
-modules loaded before it. This file is the contract; keep it in sync when a signature
-changes.
+`public/app.js` and `voice-session.js` are the two integrators. Tool behaviour lives in
+small, dependency-free modules loaded before them. This file is the contract; keep it in
+sync when a signature changes.
 
 Script order in `public/index.html`:
 
 ```html
 <script src="/voice-core.js" defer></script>
+<script src="/board.js" defer></script>
 <script src="/tools-observe.js" defer></script>
 <script src="/tools-control.js" defer></script>
 <script src="/tools-action.js" defer></script>
+<script src="/tools-board.js" defer></script>
 <script src="/notifier.js" defer></script>
+<script src="/voice-prompts.js" defer></script>
 <script src="/app.js" defer></script>
 ```
+
+`tool-runtime.js` loads the same files (except `app.js`) into `node:vm` for the Grok server
+session, in this order: `voice-core.js`, `board.js`, `tools-observe.js`,
+`tools-control.js`, `tools-action.js`, `tools-board.js`, `notifier.js`.
 
 ## Shared types
 
@@ -70,9 +77,27 @@ resolver.reset()
 It accepts a ref token (`s1`), a pronoun/empty string (focus), an ordinal against the
 last candidate list, or a fuzzy title/project fragment.
 
+## `public/voice-prompts.js`
+
+UMD-style, usable from the browser (`window.VoicePrompts`) and Node
+(`require('./public/voice-prompts.js')`):
+
+```js
+{
+  CORE_RULES, LIVE_INSTRUCTIONS, DELEGATOR_INSTRUCTIONS, GROK_INSTRUCTIONS,
+  grokInstructions({ boardDigest, sessionTitle, pendingNotices, conversationTail }),
+  delegatorInstructions({ boardDigest, sessionTitle, pendingNotices, conversationTail })
+}
+```
+
+GPT-Live's voice prompt and its Responses delegator prompt stay in the browser. The Grok
+prompt and instruction builder are shared so the server builds exactly what the client
+used to build.
+
 ## `env` passed to every tool module
 
-`app.js` creates one object per call and passes it to `run()`:
+The browser (`app.js`) and the Grok tool runtime (`tool-runtime.js`) provide the same
+object shape:
 
 ```js
 {
@@ -87,7 +112,7 @@ last candidate list, or a fuzzy title/project fragment.
   currentId(), focusId(), setFocus(id),
   refs,                        // VoiceCore.Refs (session refs)
   resolver,                    // VoiceCore.createResolver(...)
-  engine,                      // 'grok' | 'live'
+  engine,                      // 'grok' (server tools) | 'live' (browser tools)
   userTurns(),                 // monotonic count of user speech turns
   transcriptSince(mark), transcriptMark(),  // confirmed user speech only
   endCall(),
@@ -99,8 +124,15 @@ last candidate list, or a fuzzy title/project fragment.
 }
 ```
 
+For Grok, `tool-runtime.js` implements `get/post/patch/put/del` by fetching
+`http://127.0.0.1:${PORT}${path}`. The HTTP methods accept the same paths as the browser
+and throw an error with `status` and `kind` (`http`, `network`, `aborted`) so the modules'
+existing gates keep working. `signal` is the current tool round's abort signal; a
+barge-in aborts read-only tools. The server keeps an `EventSource` shim over `fetch` for
+`notifier.js`.
+
 Modules must not touch `window` state, DOM, transport objects, or each other. They
-return a `Result`; `app.js` owns encoding, transcript, and call lifecycle.
+return a `Result`; the host owns encoding, transcript, and call lifecycle.
 
 ## Tool modules
 
@@ -178,12 +210,76 @@ Notice = {
 }
 ```
 
-`notifier` only reads. It never approves, answers, or injects. `app.js` decides when a
-notice may be spoken and how to deliver it.
+`notifier` only reads. It never approves, answers, or injects. The host decides when a
+notice may be spoken and how to deliver it: `app.js` for GPT-Live, `voice-session.js` for
+Grok. During a Grok call the browser does not start a delivering notifier.
 
-## `server.js` local routes
+## Server-side modules
+
+### `voice-ws.js`
+
+```js
+attachVoiceWebSocket(server, { path = '/local/voice', onConnection(conn, req), log })
+  -> detach()
+```
+
+Minimal RFC 6455 server: masked client frames, continuation frames, text/binary,
+ping/pong, and close. No subprotocol or extensions are negotiated, and the socket only
+serves this client, so it does not implement UTF-8 validation or permessage-deflate. A
+browser `Origin`, when present, must match the request `Host`. `WebSocketConnection` emits
+`message(data, isBinary)` and `close(code, reason)` and exposes `sendText`, `sendBinary`,
+`ping`, and `close(code, reason)`.
+
+### `voice-session.js`
+
+```js
+createVoiceHub({ createCall, log }) -> { attach(client), close(code, reason), active }
+createVoiceCall({
+  client, initialSessionId, mintSession, createSocket, createRuntime, onClosed,
+  noticeIntervalMs, instructionDelayMs, instructionSettleMs, providerReadyTimeoutMs
+}) -> { start(), close(code, reason), endCall(), setFocus(id), state, runtime }
+```
+
+`createVoiceHub` enforces one active call: a new `attach` closes the old client with code
+`4001` / reason `replaced` before installing the replacement. `createVoiceCall` owns the
+xAI socket, instruction updates, tool rounds, notices, transcript marks, and timers.
+`createSocket(url, protocols)` and `createRuntime(hooks)` are injected so
+`scripts/voice-smoke.mjs` can run a fake provider without xAI.
+
+`createRuntime(hooks)` must return:
+
+```js
+{
+  init(), stop(),
+  setFocus(id), sessionTitle(id),
+  definitions(), digest(),
+  announcementMode(), pendingNoticesLine(),
+  run(name, args, signal), encodeResult(result),
+  notifier                            // take/consume/counts
+}
+```
+
+The hooks are `endCall`, `onFocus`, `transcriptMark`, `transcriptSince`, `userTurns`, and
+`onBoardChange`.
+
+### `tool-runtime.js`
+
+```js
+createToolRuntime({ baseUrl, searchAvailable, callbacks, log }) -> Runtime
+loadVoiceModules(baseUrl) -> sandbox
+NodeEventSource
+```
+
+Loads the public tool modules into `node:vm` with `window === globalThis === sandbox`,
+creates `VoiceBoard` and `VoiceNotifier` over a loopback transport, and implements
+`encodeResult` with the same ID scrub and 12,000-character cap as `app.js`.
+
+## `server.js` local routes and upgrades
 
 - `GET /local/exa/status` → `{ available: boolean }`
 - `POST /local/exa/search` → `{ results: [{ title, source, published, highlight, url }], ms }`
+- `GET /local/grok/status` → `{ available, model }`
+- `GET /local/voice` (Upgrade) → same-origin Grok voice socket
 
-Both are proxy-local, never forwarded upstream. The Exa key never reaches the browser.
+All are proxy-local, never forwarded upstream. The Exa key and both xAI tokens never reach
+the browser.
