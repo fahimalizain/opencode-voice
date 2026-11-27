@@ -2215,9 +2215,9 @@
       });
       state.boardUnsub = state.board.subscribe(() => {
         hydrateBoardSessions();
+        scheduleInstructionRefresh();
         if (editorInUse()) return;
         renderBoard();
-        scheduleInstructionRefresh();
       });
     }
     return {
@@ -2558,6 +2558,15 @@
       if (!form) return;
       event.preventDefault();
       void saveBoardDetails(form.dataset.editForm, form);
+    });
+
+    els.boardColumns.addEventListener('focusout', (event) => {
+      if (!state.editingId) return;
+      const form = event.target.closest('[data-edit-form]');
+      if (!form) return;
+      const next = event.relatedTarget;
+      if (next && form.contains(next)) return;
+      renderBoard();
     });
 
     els.boardColumns.addEventListener('keydown', (event) => {
