@@ -55,6 +55,7 @@ const {
   VoiceToolsAction,
   VoiceToolsBoard,
   VoiceNotifier,
+  VoiceBoard,
 } = sandbox.window;
 
 assert.ok(VoiceCore, 'voice-core.js did not expose window.VoiceCore');
@@ -140,7 +141,12 @@ const missing = resolver.resolve('quantum basket weaving');
 assert.ok(!missing.session, 'unknown text must not resolve');
 
 const modelCalls = [];
+const boardAdds = [];
 const modelEnv = {
+  board: {
+    add: async (id, options) => boardAdds.push([id, options]),
+    setPending: async () => {},
+  },
   get: async (path) => {
     if (path.startsWith('/api/model')) {
       return {
@@ -201,6 +207,24 @@ for (const option of ambiguousModel.options) {
   pickedProviders.push(sessionCalls().at(-1)[1].model.providerID);
 }
 assert.equal(pickedProviders.sort().join(','), 'opencode,opencode-go');
+
+const reasonAdd = await VoiceToolsControl.run(
+  'new_session',
+  {
+    model: 'DeepSeek V4.1 Flash 1017 (opencode-go)',
+    task: 'Fix the refresh flow',
+    why: 'Mobile logins time out.',
+    context: 'Refresh logic lives in src/auth/refresh.ts.',
+    start: false,
+  },
+  modelEnv,
+);
+assert.ok(reasonAdd.ok, 'new_session with a reason should succeed');
+const addedCard = boardAdds.at(-1)[1];
+assert.equal(addedCard.status, 'todo');
+assert.equal(addedCard.why, 'Mobile logins time out.');
+assert.equal(addedCard.context, 'Refresh logic lives in src/auth/refresh.ts.');
+assert.equal(addedCard.request, 'Fix the refresh flow');
 
 const long = VoiceCore.sentenceTrim('a '.repeat(400), 350);
 assert.ok(long.length <= 350, 'sentenceTrim exceeded its budget');
@@ -289,6 +313,62 @@ assert.ok(
   ),
   'move_task must store the why on the card',
 );
+
+const clientBodies = [];
+const client = VoiceBoard.create({
+  get: async () => ({ rev: 1, live: true, tasks: [], untracked: [] }),
+  put: async (path, body) => {
+    clientBodies.push(['put', path, body]);
+    return {};
+  },
+  patch: async (path, body) => {
+    clientBodies.push(['patch', path, body]);
+    return {};
+  },
+  del: async () => {},
+});
+await client.add('ses_card1', {
+  status: 'todo',
+  why: 'W',
+  context: 'C',
+  request: 'R',
+});
+assert.equal(
+  JSON.stringify(clientBodies.at(-1)[2]),
+  JSON.stringify({ status: 'todo', why: 'W', context: 'C', request: 'R' }),
+);
+await client.setDetails('ses_card1', {
+  why: 'W2',
+  context: 'C2',
+  note: 'N',
+  source: 'web',
+});
+assert.equal(
+  JSON.stringify(clientBodies.at(-1)[2]),
+  JSON.stringify({ source: 'web', note: 'N', why: 'W2', context: 'C2' }),
+);
+
+const briefBoard = VoiceBoard.create({
+  get: async () => ({
+    rev: 2,
+    live: true,
+    tasks: [
+      { id: 'ses_b1', title: 'One', status: 'doing', why: 'Reason one', updatedAt: 1 },
+      { id: 'ses_b2', title: 'Two', status: 'todo', why: 'Reason two', updatedAt: 2 },
+      { id: 'ses_b3', title: 'Old', status: 'done', why: 'Finished', updatedAt: 3 },
+    ],
+    untracked: [],
+  }),
+  put: async () => ({}),
+  patch: async () => ({}),
+  del: async () => {},
+});
+await briefBoard.load({ fresh: true });
+const brief = briefBoard.brief();
+assert.match(brief, /One \(in progress\): Reason one/);
+assert.match(brief, /Two \(to do\): Reason two/);
+assert.ok(!/Old/.test(brief), 'brief must skip done cards');
+assert.ok(brief.split('\n').length <= 6, 'brief must cap at six cards');
 
 console.log(`smoke ok: ${seen.size} tools across ${modules.length} modules`);
 for (const [name, label] of seen) console.log(`  ${name.padEnd(22)} ${label}`);

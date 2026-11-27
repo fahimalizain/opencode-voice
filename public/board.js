@@ -186,9 +186,10 @@
       for (const status of ['doing', 'todo']) {
         for (const task of tasks) {
           if (task.status !== status) continue;
+          if (lines.length >= 6) return lines.join('\n');
           const reason = VC.truncate(task.why || task.note, 140);
           const line = `- ${titleOf(task)} (${status === 'doing' ? 'in progress' : 'to do'})${reason ? `: ${reason}` : ''}`;
-          if (total + line.length + 1 > max) return lines.join('\n');
+          if (total + line.length + 1 > max) continue;
           lines.push(line);
           total += line.length + 1;
         }

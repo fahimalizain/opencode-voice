@@ -696,6 +696,21 @@
       ['done', 'Done'],
     ];
 
+    let editor = null;
+    let editorField = '';
+    let editorCaret = null;
+    if (state.editingId) {
+      const form = els.boardColumns.querySelector(`[data-edit-form="${state.editingId}"]`);
+      if (form) {
+        editor = form;
+        const active = document.activeElement;
+        if (active && form.contains(active) && active.name) {
+          editorField = active.name;
+          editorCaret = [active.selectionStart, active.selectionEnd];
+        }
+      }
+    }
+
     els.boardColumns.textContent = '';
     for (const [status, label] of columns) {
       const column = document.createElement('section');
@@ -727,6 +742,22 @@
 
       column.append(heading, list);
       els.boardColumns.appendChild(column);
+    }
+
+    if (editor) {
+      const fresh = els.boardColumns.querySelector(`[data-edit-form="${state.editingId}"]`);
+      if (fresh) {
+        fresh.replaceWith(editor);
+        if (editorField) {
+          const field = editor.querySelector(`[name="${editorField}"]`);
+          if (field) {
+            field.focus();
+            if (editorCaret && typeof field.setSelectionRange === 'function') {
+              field.setSelectionRange(editorCaret[0], editorCaret[1]);
+            }
+          }
+        }
+      }
     }
 
     els.boardColumns.dataset.tab = state.boardTab;

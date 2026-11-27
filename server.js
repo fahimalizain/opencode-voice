@@ -419,14 +419,26 @@ function cleanText(value, max) {
   return value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
+function cleanBlock(value, max) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ')
+    .replace(/[^\S\n]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, max);
+}
+
 function normalizeBoardTask(task) {
   const now = Date.now();
   return {
     status: BOARD_STATUSES.has(task.status) ? task.status : 'todo',
     note: cleanText(task.note, 120),
-    why: cleanText(task.why, 400),
-    context: cleanText(task.context, 600),
-    request: cleanText(task.request, 500),
+    why: cleanBlock(task.why, 400),
+    context: cleanBlock(task.context, 600),
+    request: cleanBlock(task.request, 500),
     pending: cleanText(task.pending, 500),
     title: cleanText(task.title, 120),
     project: cleanText(task.project, 160),
@@ -798,15 +810,27 @@ async function handleBoard(req, res, id) {
 
     const previous = task.status;
     const auto = body.source === 'auto';
-    if (body.status !== undefined) task.status = body.status;
-    if (body.note !== undefined) task.note = cleanText(body.note, 120);
-    if (body.why !== undefined) task.why = cleanText(body.why, 400);
-    if (body.context !== undefined) task.context = cleanText(body.context, 600);
-    if (body.request !== undefined) task.request = cleanText(body.request, 500);
-    if (body.pending !== undefined) task.pending = cleanText(body.pending, 500);
-    if (body.title !== undefined && !task.title) task.title = cleanText(body.title, 120);
-    task.movedBy = BOARD_SOURCES.has(body.source) ? body.source : 'voice';
-    task.updatedAt = Date.now();
+    let changed = false;
+    let moved = false;
+    const assign = (key, next) => {
+      if (task[key] === next) return;
+      task[key] = next;
+      changed = true;
+    };
+
+    if (body.status !== undefined && body.status !== task.status) {
+      task.status = body.status;
+      changed = true;
+      moved = true;
+    }
+    if (body.note !== undefined) assign('note', cleanText(body.note, 120));
+    if (body.why !== undefined) assign('why', cleanBlock(body.why, 400));
+    if (body.context !== undefined) assign('context', cleanBlock(body.context, 600));
+    if (body.request !== undefined) assign('request', cleanBlock(body.request, 500));
+    if (body.pending !== undefined) assign('pending', cleanText(body.pending, 500));
+    if (body.title !== undefined && !task.title) assign('title', cleanText(body.title, 120));
+    if (moved) task.movedBy = BOARD_SOURCES.has(body.source) ? body.source : 'voice';
+    if (changed) task.updatedAt = Date.now();
 
     if (previous !== 'doing' && task.status === 'doing' && task.pending) {
       if (auto) {

@@ -194,15 +194,21 @@
     const needle = VC.normalize(query);
     const words = needle.split(' ').filter(Boolean);
     if (!words.length) return VC.fail('What task are you looking for?');
-    const matches = (item) => {
-      const hay = VC.normalize(
-        `${item.title || ''} ${item.project || ''} ${item.why || ''} ${item.context || ''}`,
-      );
+    const primary = (item) => {
+      const hay = VC.normalize(`${item.title || ''} ${item.project || ''}`);
       return words.every((word) => hay.includes(word));
     };
+    const fallback = (item) => {
+      const hay = VC.normalize(`${item.why || ''} ${item.context || ''}`);
+      return words.every((word) => hay.includes(word));
+    };
+    const matches = (items) => {
+      const direct = items.filter(primary);
+      return direct.length ? direct : items.filter(fallback);
+    };
 
-    const cards = board.tasks().filter((task) => !task.orphaned && matches(task));
-    const others = board.untracked().filter(matches);
+    const cards = matches(board.tasks().filter((task) => !task.orphaned));
+    const others = board.untracked().filter(primary);
     if (!cards.length && !others.length) return VC.fail(`Nothing matches "${query}".`);
     if (env.addSession) {
       for (const item of others) env.addSession(item);
@@ -253,12 +259,17 @@
     const needle = VC.normalize(text);
     if (needle) {
       const words = needle.split(' ').filter(Boolean);
-      const allMatches = board.tasks().filter((task) => {
-        const hay = VC.normalize(
-          `${task.title || ''} ${task.project || ''} ${task.why || ''} ${task.context || ''}`,
-        );
+      const primary = (task) => {
+        const hay = VC.normalize(`${task.title || ''} ${task.project || ''}`);
         return words.every((word) => hay.includes(word));
-      });
+      };
+      const fallback = (task) => {
+        const hay = VC.normalize(`${task.why || ''} ${task.context || ''}`);
+        return words.every((word) => hay.includes(word));
+      };
+      const all = board.tasks();
+      let allMatches = all.filter(primary);
+      if (!allMatches.length) allMatches = all.filter(fallback);
       const matches = allowOrphan
         ? allMatches
         : allMatches.filter((task) => !task.orphaned);
