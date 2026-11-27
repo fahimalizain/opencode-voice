@@ -1425,7 +1425,10 @@
       } catch {
         loaded = null;
       }
-      if (!loaded || !loaded.text) {
+      if (!loaded) {
+        return finishedRead(env, row, refs, ref, now, working, state, state.extra);
+      }
+      if (!loaded.text) {
         if (state.kind === 'reply' && working) {
           return okWith("There's no new reply yet; it's still working.", refs, {
             session: sessionView(row, ref, working, now, currentOf(env)),
@@ -1434,7 +1437,7 @@
             remaining: 0,
           });
         }
-        return finishedRead(env, row, refs, ref, now, working, state, loaded && loaded.extra);
+        return finishedRead(env, row, refs, ref, now, working, state, loaded.extra);
       }
       if (loaded.text === state.text) {
         return finishedRead(env, row, refs, ref, now, working, state, loaded.extra);
