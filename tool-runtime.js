@@ -550,6 +550,7 @@ function createToolRuntime(options) {
     loadBoard,
     definitions,
     digest: () => board.digest(),
+    brief: () => board.brief(),
     announcementMode,
     setAnnouncements,
     pendingNoticesLine,

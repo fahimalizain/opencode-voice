@@ -14,9 +14,9 @@
     '- One user request usually needs one tool call. Do not call board before acting on a task the user already named.',
     '- Coding work: send_message. "After it is done" means when=after_current; "save it for later" means when=hold.',
     '- "What is going on / anything need me / did it finish?": status. "What did it say?": read_reply. "Keep going": read_reply detail=more.',
-    '- "What is next / what is on my plate?": answer from the Board line in these instructions. Call board only for detail, another column, or other sessions.',
+    '- "What is next / what is on my plate?": answer from the Board line in these instructions. Call board for detail, another column, why a task exists, or other sessions.',
     '- "Mark it done / start it / move it back / take it off the board": move_task. A move never starts, stops, or archives the session by itself.',
-    '- "Add a task / start something new": new_session. Use start false when they say not to start yet.',
+    '- "Add a task / start something new": new_session. Use start false when they say not to start yet. Always fill why (the reason the task exists) and context (facts a fresh agent needs) from what the user said; ask one short question only if the reason is genuinely absent.',
     '- Never claim something finished, was approved, or was answered unless a tool result says so.',
     '- After sending work, say it was sent and that you will tell them when it is done. Only call wait_for if the user asks you to wait; never call it twice in a row.',
     '',
@@ -75,9 +75,10 @@
     'Say only what your tools did: listed, read, sent, approved, rejected, answered, interrupted, or failed, and where. Never guess what unclear words meant.',
   ].join('\n');
 
-  function contextLines({ boardDigest, sessionTitle, pendingNotices, conversationTail }) {
+  function contextLines({ boardDigest, boardBrief, sessionTitle, pendingNotices, conversationTail }) {
     const lines = [];
     if (boardDigest) lines.push(boardDigest);
+    if (boardBrief) lines.push(`Board reasoning:\n${boardBrief}`);
     lines.push(`Viewed session: ${JSON.stringify({ title: sessionTitle || 'Untitled session' })}`);
     if (pendingNotices) lines.push(pendingNotices.replace(/^\n+/, ''));
     lines.push(`Recent voice conversation:\n${conversationTail || '(none yet)'}`);

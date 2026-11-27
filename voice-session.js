@@ -208,6 +208,7 @@ function createVoiceCall(options) {
   function buildInstructions() {
     return prompts.grokInstructions({
       boardDigest: runtime ? runtime.digest() : '',
+      boardBrief: runtime ? runtime.brief() : '',
       sessionTitle: sessionTitle(state.focusId || state.viewedId),
       pendingNotices: runtime ? runtime.pendingNoticesLine() : '',
       conversationTail: conversationTail(),
@@ -232,7 +233,7 @@ function createVoiceCall(options) {
 
   function signature() {
     const focus = state.focusId || '';
-    return `${focus}|${sessionTitle(focus)}|${runtime ? runtime.digest() : ''}`;
+    return `${focus}|${sessionTitle(focus)}|${runtime ? runtime.digest() : ''}|${runtime ? runtime.brief() : ''}`;
   }
 
   function sendSessionUpdate() {

@@ -1084,6 +1084,80 @@ button:focus-visible {
   line-height: 1.35;
 }
 
+.board-why {
+  margin: 6px 0 0;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.board-detail {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.board-detail summary {
+  cursor: pointer;
+  color: var(--muted-2);
+  font-size: 11px;
+}
+
+.board-context p {
+  margin: 5px 0 0;
+}
+
+.board-context strong {
+  color: var(--muted-2);
+  font-weight: 600;
+}
+
+.board-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.board-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--muted-2);
+  font-size: 10.5px;
+}
+
+.board-field input,
+.board-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 6px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  resize: vertical;
+}
+
+.board-editor-actions {
+  display: flex;
+  gap: 5px;
+}
+
+.board-editor-actions button {
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
 .board-actions {
   display: flex;
   flex-wrap: wrap;

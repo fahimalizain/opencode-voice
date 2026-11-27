@@ -375,6 +375,9 @@ function fakeRuntime(notices = []) {
     digest() {
       return 'Board: in progress: Auth refactor.';
     },
+    brief() {
+      return '- Auth refactor (in progress): Mobile logins time out.';
+    },
     definitions() {
       return [
         {
@@ -456,6 +459,8 @@ async function sessionTest() {
   assert.equal(update.session.voice, 'eve');
   assert.equal(update.session.audio.input.format.rate, 24_000);
   assert.equal(update.session.tools[0].name, 'fake_tool');
+  assert.match(update.session.instructions, /Board reasoning:/);
+  assert.match(update.session.instructions, /Mobile logins time out/);
   assert.equal(provider.protocols[0], 'xai-client-secret.secret');
 
   const pcm = Buffer.from([0x00, 0x01, 0x02, 0x03]);

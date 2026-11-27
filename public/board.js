@@ -23,7 +23,7 @@
         next.tasks
           .map(
             (task) =>
-              `${task.id}:${task.status}:${task.busy ? 1 : 0}:${task.approvals}:${task.note}:${task.title}`,
+              `${task.id}:${task.status}:${task.busy ? 1 : 0}:${task.approvals}:${task.note}:${task.why}:${task.context}:${task.request}:${task.title}`,
           )
           .join(','),
         next.untracked.map((item) => `${item.id}:${item.title}:${item.busy ? 1 : 0}`).join(','),
@@ -74,7 +74,21 @@
       const body = { status, source: options.source || 'voice' };
       if (options.ifStatus) body.ifStatus = options.ifStatus;
       if (options.note !== undefined) body.note = options.note;
+      if (options.why !== undefined) body.why = options.why;
+      if (options.context !== undefined) body.context = options.context;
+      if (options.request !== undefined) body.request = options.request;
       if (options.pending !== undefined) body.pending = options.pending;
+      const result = await env.patch(`/local/board/${encodeURIComponent(id)}`, body);
+      await load({ fresh: true });
+      return result || {};
+    }
+
+    async function setDetails(id, options = {}) {
+      const body = { source: options.source || 'voice' };
+      if (options.note !== undefined) body.note = options.note;
+      if (options.why !== undefined) body.why = options.why;
+      if (options.context !== undefined) body.context = options.context;
+      if (options.request !== undefined) body.request = options.request;
       const result = await env.patch(`/local/board/${encodeURIComponent(id)}`, body);
       await load({ fresh: true });
       return result || {};
@@ -93,6 +107,9 @@
       const result = await env.put(`/local/board/${encodeURIComponent(id)}`, {
         status: options.status || 'todo',
         ...(options.note ? { note: options.note } : {}),
+        ...(options.why ? { why: options.why } : {}),
+        ...(options.context ? { context: options.context } : {}),
+        ...(options.request ? { request: options.request } : {}),
       });
       await load({ fresh: true });
       return result || {};
@@ -161,6 +178,24 @@
       return text.length > 240 ? `${text.slice(0, 237)}...` : text;
     }
 
+    function brief(max = 700) {
+      const tasks = liveTasks();
+      if (!tasks.length) return '';
+      const lines = [];
+      let total = 0;
+      for (const status of ['doing', 'todo']) {
+        for (const task of tasks) {
+          if (task.status !== status) continue;
+          const reason = VC.truncate(task.why || task.note, 140);
+          const line = `- ${titleOf(task)} (${status === 'doing' ? 'in progress' : 'to do'})${reason ? `: ${reason}` : ''}`;
+          if (total + line.length + 1 > max) return lines.join('\n');
+          lines.push(line);
+          total += line.length + 1;
+        }
+      }
+      return lines.join('\n');
+    }
+
     return {
       load,
       tasks: () => snapshot.tasks.slice(),
@@ -169,7 +204,9 @@
       byId,
       counts,
       digest,
+      brief,
       setStatus,
+      setDetails,
       setPending,
       add,
       remove,

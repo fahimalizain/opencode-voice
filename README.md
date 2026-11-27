@@ -21,6 +21,8 @@ local proxy that adds HTTP Basic auth server-side.
 - Shows a persistent task board with **To do**, **In progress**, and **Done** columns. Each
   card is an OpenCode session, keyed by session id, and survives page reloads and calls.
   The board is stored by the local proxy, so the phone and desktop see the same state.
+  Cards carry a `why` (the reasoning behind the task) and `context` (facts a fresh agent
+  needs), so a new voice session can understand a task without reading old transcripts.
 - Starts a Grok Voice call when the server has an xAI subscription credential, otherwise
   falls back to GPT-Live.
 - Gives the model 20 tools in two tiers. Both engines get the core set; the GPT-Live
@@ -376,6 +378,8 @@ starting a session turn.
 - Form fields of type `external` cannot be answered by voice.
 - The board holds one card per top-level session. Child sessions are rejected, and there
   are no subtasks, due dates, priorities, or drag-to-reorder.
+- The card's `why` and `context` are sent to the voice provider as part of the instructions
+  brief. They are not encrypted at rest in the local board file.
 - A card is removed only by an explicit move; archiving or deleting the session leaves an
   "Archived or deleted" card until you remove it.
 - The board file is local to the proxy. A corrupt file is quarantined and the `.bak` copy is

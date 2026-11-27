@@ -225,9 +225,9 @@ assert.ok(!/ses_|msg_|per_/.test(JSON.stringify(scrubbed)), 'scrub must redact I
 assert.ok(scrubbed.choices[0].ref === 'p1', 'scrub must keep token choices');
 
 const boardTasks = [
-  { id: 'ses_auth1', title: 'Auth refactor', project: '/p/api', status: 'doing', busy: true, orphaned: false, pending: '', updatedAt: Date.now(), approvals: 1 },
-  { id: 'ses_auth2', title: 'Auth docs', project: '/p/web', status: 'todo', busy: false, orphaned: false, pending: 'Update the README', updatedAt: Date.now() - 60_000, approvals: 0 },
-  { id: 'ses_test', title: 'Flaky test', project: '/p/api', status: 'done', busy: false, orphaned: false, pending: '', updatedAt: Date.now() - 120_000, approvals: 0 },
+  { id: 'ses_auth1', title: 'Auth refactor', project: '/p/api', status: 'doing', busy: true, orphaned: false, pending: '', why: 'Mobile logins time out; fix the refresh flow.', context: 'Refresh logic in src/auth/refresh.ts.', request: '', updatedAt: Date.now(), approvals: 1 },
+  { id: 'ses_auth2', title: 'Auth docs', project: '/p/web', status: 'todo', busy: false, orphaned: false, pending: 'Update the README', why: 'The README still describes the old CLI.', context: 'Docs live in docs/.', request: 'Update the README', updatedAt: Date.now() - 60_000, approvals: 0 },
+  { id: 'ses_test', title: 'Flaky test', project: '/p/api', status: 'done', busy: false, orphaned: false, pending: '', why: '', context: '', request: '', updatedAt: Date.now() - 120_000, approvals: 0 },
 ];
 const boardCalls = [];
 const boardMock = {
@@ -263,10 +263,14 @@ const boardEnv = {
 const boardRead = await VoiceToolsBoard.run('board', {}, boardEnv);
 assert.ok(boardRead.ok && /In progress/.test(boardRead.say), 'board should summarize columns');
 assert.ok(boardRead.say.length <= 350, 'board say exceeded its budget');
+assert.ok(
+  boardRead.cards.some((card) => /Mobile logins time out/.test(card.why)),
+  'board reads must return the card reason',
+);
 
 const moved = await VoiceToolsBoard.run(
   'move_task',
-  { session: 'auth docs', status: 'doing' },
+  { session: 'auth docs', status: 'doing', why: 'Keep the docs current.' },
   boardEnv,
 );
 assert.ok(moved.ok, 'move_task should succeed');
@@ -277,6 +281,13 @@ assert.ok(
 assert.ok(
   boardCalls.some(([kind, id, status]) => kind === 'status' && id === 'ses_auth2' && status === 'doing'),
   'move_task must patch the card',
+);
+assert.ok(
+  boardCalls.some(
+    ([kind, id, , options]) =>
+      kind === 'status' && id === 'ses_auth2' && options && options.why === 'Keep the docs current.',
+  ),
+  'move_task must store the why on the card',
 );
 
 console.log(`smoke ok: ${seen.size} tools across ${modules.length} modules`);

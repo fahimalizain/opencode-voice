@@ -153,6 +153,7 @@
     boardUnsub: null,
     boardTab: 'doing',
     openMenuId: null,
+    editingId: null,
     lastDigestSent: '',
     lastDigestAt: 0,
   };
@@ -467,6 +468,44 @@
     }
   }
 
+  function boardEditor(task) {
+    const form = document.createElement('form');
+    form.className = 'board-editor';
+    form.dataset.editForm = task.id;
+    const fields = [
+      ['why', 'Why this task exists', 400, 3],
+      ['context', 'Context a fresh session needs', 600, 4],
+      ['note', 'Short card note', 120, 1],
+    ];
+    for (const [name, label, max, rows] of fields) {
+      const field = document.createElement('label');
+      field.className = 'board-field';
+      const caption = document.createElement('span');
+      caption.textContent = label;
+      const input =
+        name === 'note' ? document.createElement('input') : document.createElement('textarea');
+      if (name === 'note') input.type = 'text';
+      else input.rows = rows;
+      input.name = name;
+      input.maxLength = max;
+      input.value = task[name] || '';
+      field.append(caption, input);
+      form.appendChild(field);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'board-editor-actions';
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.textContent = 'Save';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.dataset.cancelEdit = task.id;
+    cancel.textContent = 'Cancel';
+    actions.append(save, cancel);
+    form.appendChild(actions);
+    return form;
+  }
+
   function boardCard(task) {
     const card = document.createElement('article');
     card.className = 'board-card';
@@ -520,6 +559,40 @@
       card.appendChild(note);
     }
 
+    if (state.editingId === task.id) {
+      card.appendChild(boardEditor(task));
+    } else {
+      if (task.why) {
+        const why = document.createElement('p');
+        why.className = 'board-why';
+        why.textContent = task.why;
+        card.appendChild(why);
+      }
+      if (task.context || task.request) {
+        const extra = document.createElement('details');
+        extra.className = 'board-detail';
+        if (task.id === state.focusId) extra.open = true;
+        const summary = document.createElement('summary');
+        summary.textContent = 'More context';
+        const body = document.createElement('div');
+        body.className = 'board-context';
+        for (const [label, value] of [
+          ['Why', task.why],
+          ['Context', task.context],
+          ['Asked', task.request],
+        ]) {
+          if (!value) continue;
+          const line = document.createElement('p');
+          const lead = document.createElement('strong');
+          lead.textContent = `${label}: `;
+          line.append(lead, document.createTextNode(value));
+          body.appendChild(line);
+        }
+        extra.append(summary, body);
+        card.appendChild(extra);
+      }
+    }
+
     const actions = document.createElement('div');
     actions.className = 'board-actions';
     if (!task.orphaned) {
@@ -542,6 +615,13 @@
     remove.className = 'is-remove';
     remove.dataset.remove = task.id;
     remove.textContent = 'Remove';
+    if (!task.orphaned) {
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.dataset.edit = task.id;
+      edit.textContent = 'Edit details';
+      actions.appendChild(edit);
+    }
     actions.appendChild(remove);
     actions.hidden = task.orphaned ? false : state.openMenuId !== task.id;
     card.appendChild(actions);
@@ -679,6 +759,23 @@
       renderBoard();
     } catch (error) {
       showError(error instanceof AppError ? error.message : 'Could not update the board.');
+    }
+  }
+
+  async function saveBoardDetails(id, form) {
+    if (!state.board) return;
+    const data = new FormData(form);
+    try {
+      await state.board.setDetails(id, {
+        why: String(data.get('why') || ''),
+        context: String(data.get('context') || ''),
+        note: String(data.get('note') || ''),
+        source: 'web',
+      });
+      state.editingId = null;
+      renderBoard();
+    } catch (error) {
+      showError(error instanceof AppError ? error.message : 'Could not save the task details.');
     }
   }
 
@@ -1089,10 +1186,16 @@
     return parts.length ? `\nPending notices: ${parts.join('; ')}. Call status before answering.` : '';
   }
 
+  function boardSignature() {
+    if (!state.board) return '';
+    return `${state.board.digest()}|${state.board.brief()}`;
+  }
+
   function delegatorInstructions(session, tail) {
     if (typeof CORE_PROMPTS.delegatorInstructions !== 'function') return LIVE_INSTRUCTIONS;
     return CORE_PROMPTS.delegatorInstructions({
       boardDigest: state.board ? state.board.digest() : '',
+      boardBrief: state.board ? state.board.brief() : '',
       sessionTitle: session.title,
       pendingNotices: pendingNoticesLine(),
       conversationTail: tail,
@@ -1137,7 +1240,7 @@
         },
       });
       if (state.board) {
-        state.lastDigestSent = state.board.digest();
+        state.lastDigestSent = boardSignature();
         state.lastDigestAt = Date.now();
       }
     } catch {
@@ -1396,14 +1499,14 @@
 
   function scheduleInstructionRefresh() {
     if (!state.connected || !state.board || selectedTransport() !== 'webrtc') return;
-    const digest = state.board.digest();
+    const digest = boardSignature();
     if (digest === state.lastDigestSent) return;
     if (instructionTimer) window.clearTimeout(instructionTimer);
     const wait = Math.max(0, 15_000 - (Date.now() - state.lastDigestAt));
     instructionTimer = window.setTimeout(() => {
       instructionTimer = null;
       if (!state.connected || !state.board) return;
-      const currentDigest = state.board.digest();
+      const currentDigest = boardSignature();
       if (currentDigest === state.lastDigestSent) return;
       if (!state.dc || state.dc.readyState !== 'open') return;
       updateDelegatorContext();
@@ -2389,6 +2492,22 @@
         renderBoard();
         return;
       }
+      const edit = event.target.closest('[data-edit]');
+      if (edit) {
+        event.stopPropagation();
+        state.openMenuId = null;
+        state.editingId = edit.dataset.edit;
+        renderBoard();
+        return;
+      }
+      const cancel = event.target.closest('[data-cancel-edit]');
+      if (cancel) {
+        event.stopPropagation();
+        state.editingId = null;
+        renderBoard();
+        return;
+      }
+      if (event.target.closest('form') || event.target.closest('details')) return;
       const card = event.target.closest('.board-card');
       if (card && card.dataset.id) {
         state.openMenuId = null;
@@ -2396,9 +2515,16 @@
       }
     });
 
+    els.boardColumns.addEventListener('submit', (event) => {
+      const form = event.target.closest('[data-edit-form]');
+      if (!form) return;
+      event.preventDefault();
+      void saveBoardDetails(form.dataset.editForm, form);
+    });
+
     els.boardColumns.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter' && event.key !== ' ') return;
-      if (event.target.closest('button')) return;
+      if (event.target.closest('button') || event.target.closest('form')) return;
       const card = event.target.closest('.board-card');
       if (!card || !card.dataset.id) return;
       event.preventDefault();
@@ -2411,7 +2537,10 @@
       add.disabled = true;
       state.board
         .add(add.dataset.add)
-        .then(() => renderBoard())
+        .then(() => {
+          state.editingId = add.dataset.add;
+          renderBoard();
+        })
         .catch(() => {
           add.disabled = false;
         });

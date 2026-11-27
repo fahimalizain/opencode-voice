@@ -299,8 +299,8 @@ One confident winner becomes the focus. Two to four close matches return
 | --- | --- | --- |
 | `status` | `session?` | active + permissions + forms (+ inbox count per session) |
 | `board` | `status?: todo\|doing\|done\|all`, `query?` | `GET /local/board` |
-| `move_task` | `session?`, `status: todo\|doing\|done\|remove`, `note?` | `PATCH/DELETE /local/board/{id}` |
-| `new_session` | `task?`, `project?`, `agent?`, `model?`, `title?`, `start?` | `POST /api/session`, `POST .../prompt`, `PUT /local/board/{id}` |
+| `move_task` | `session?`, `status: todo\|doing\|done\|remove`, `note?`, `why?`, `context?` | `PATCH/DELETE /local/board/{id}` |
+| `new_session` | `task?`, `why?`, `context?`, `project?`, `agent?`, `model?`, `title?`, `start?` | `POST /api/session`, `POST .../prompt`, `PUT /local/board/{id}` |
 | `read_reply` | `session?`, `detail?: brief\|full\|more` | `GET /api/session/{id}/message` |
 | `send_message` | `session?`, `text`, `when?: now\|after_current\|hold`, `include_last_search?` | `POST /api/session/{id}/prompt` |
 | `interrupt` | `session?` | `POST /api/session/{id}/interrupt` |
@@ -331,11 +331,14 @@ proxy with an atomic temp-file rename and a `.bak` copy. The proxy joins stored 
 live sessions on every read, so titles, projects, busy flags, outcomes, and pending
 approvals are never stale.
 
-Each card stores `{status, note, pending, title, project, createdAt, updatedAt, movedBy}`.
-`status` is `todo`, `doing`, or `done`. `orphaned` is computed, never stored: a card is
-orphaned when its session returns 404 or is archived. A per-session lookup failure other
-than 404 leaves the card live and uses its stored title; per-session lookups are cached for
-60 seconds. An orphan stays on the board until removed.
+Each card stores `{status, note, why, context, request, pending, title, project, createdAt,
+updatedAt, movedBy}`. `status` is `todo`, `doing`, or `done`. `why` (≤400 chars) is the
+reasoning behind the task, `context` (≤600) holds facts a fresh agent needs, `request`
+(≤500) is the instruction that created or queued the task, and `note` (≤120) is the
+one-line card summary. `orphaned` is computed, never stored: a card is orphaned when its
+session returns 404 or is archived. A per-session lookup failure other than 404 leaves the
+card live and uses its stored title; per-session lookups are cached for 60 seconds. An
+orphan stays on the board until removed.
 
 Transitions:
 
@@ -351,21 +354,26 @@ Transitions:
   interrupted does not change its card. That is the whole point of the board.
 - Sending with `when: hold` does not move a card.
 
-`new_session` puts every session it creates on the board. With `start: false` it stores the
-task text in `pending` instead of prompting. An explicit move to `doing` (voice or web)
+`new_session` puts every session it creates on the board and persists the `why` and
+`context` given with it. With `start: false` it stores the task text in `pending` instead
+of prompting; the text is also kept in `request` so the card keeps the instruction after
+the prompt is sent. An explicit move to `doing` (voice or web)
 makes the proxy take that text, clear it, send it with `delivery: "steer"`, and report
 `released`; an automatic move from new work clears it silently, so the card never sends both
 the new message and the old one. `start` defaults to true when a task is given.
 
 The board emits a compact digest (≤240 characters, no IDs) into both engines' instructions:
-`Board: in progress: Auth refactor (working); to do: Docs pass +2; done 4.` The Grok
-server sends a full `session.update` when the digest or focused session changes, at most
-once per 15 seconds and only between responses and tool rounds; GPT-Live reuses the
-browser's `updateDelegatorContext()`.
+`Board: in progress: Auth refactor (working); to do: Docs pass +2; done 4.` It also emits a
+`Board reasoning:` brief of up to six in-progress and to-do cards, one line of `why` each,
+capped at about 700 characters, so a fresh voice session knows why each task exists without
+reading a transcript. The Grok server sends a full `session.update` when the digest, the
+brief, or focused session changes, at most once per 15 seconds and only between responses
+and tool rounds; GPT-Live reuses the browser's `updateDelegatorContext()`.
 
 The web UI replaces the old session picker with three columns on desktop and a segmented
-control on mobile. Tapping a card focuses it for voice; `⋯` moves or removes it; untracked
-recent sessions appear under a collapsed "Other recent sessions" list with an Add button.
+control on mobile. Tapping a card focuses it for voice; `⋯` moves or removes it; adding a
+session opens an inline editor for `why`, `context`, and `note`. Untracked recent sessions
+appear under a collapsed "Other recent sessions" list with an Add button.
 
 ### Approvals
 

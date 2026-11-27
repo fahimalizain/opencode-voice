@@ -74,6 +74,18 @@
             type: 'string',
             description: 'The first instruction to give the new session.',
           },
+          why: {
+            type: 'string',
+            maxLength: 400,
+            description:
+              'Why this task exists: the problem it solves, why it matters now, and what done looks like. Capture it from what the user said.',
+          },
+          context: {
+            type: 'string',
+            maxLength: 600,
+            description:
+              'Facts a fresh session needs to start: paths, decisions already made, constraints, links, related tasks.',
+          },
           project: {
             type: 'string',
             description: 'Project name or folder to create the session in.',
@@ -609,6 +621,8 @@
 
   async function newSession(args, env) {
     const task = typeof args.task === 'string' ? args.task.trim() : '';
+    const why = typeof args.why === 'string' ? args.why.trim() : '';
+    const context = typeof args.context === 'string' ? args.context.trim() : '';
     const wantedTitle = safeTitle(args.title);
     const start = task ? args.start !== false : false;
 
@@ -643,7 +657,12 @@
     let onBoard = false;
     if (env.board) {
       try {
-        await env.board.add(session.id, { status: start ? 'doing' : 'todo' });
+        await env.board.add(session.id, {
+          status: start ? 'doing' : 'todo',
+          ...(why ? { why } : {}),
+          ...(context ? { context } : {}),
+          ...(task ? { request: task } : {}),
+        });
         if (task && !start) await env.board.setPending(session.id, task);
         onBoard = true;
       } catch {

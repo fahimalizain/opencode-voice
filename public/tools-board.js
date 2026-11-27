@@ -54,6 +54,18 @@
             maxLength: 120,
             description: 'Optional short note to show on the card.',
           },
+          why: {
+            type: 'string',
+            maxLength: 400,
+            description:
+              'Why this task exists: the problem it solves, why it matters now, and what done looks like.',
+          },
+          context: {
+            type: 'string',
+            maxLength: 600,
+            description:
+              'Facts a fresh session needs: paths, decisions already made, constraints, links, related tasks.',
+          },
         },
         required: ['status'],
         additionalProperties: false,
@@ -101,6 +113,21 @@
       const token = env.refs.add('t', task.id);
       if (token) refs[token] = task.id;
     }
+  }
+
+  function detailsOf(task) {
+    if (!task) return null;
+    return {
+      title: VC.collapse(task.title) || 'Untitled',
+      status: STATUS_WORD[task.status] || task.status,
+      why: VC.collapse(task.why),
+      context: VC.collapse(task.context),
+      request: VC.collapse(task.request),
+    };
+  }
+
+  function cardDetails(tasks) {
+    return tasks.map(detailsOf).filter(Boolean);
   }
 
   function candidate(env, tasks) {
@@ -159,6 +186,7 @@
       refs,
       counts: board.counts(),
       status: wanted,
+      cards: cardDetails(spoken),
     });
   }
 
@@ -167,7 +195,9 @@
     const words = needle.split(' ').filter(Boolean);
     if (!words.length) return VC.fail('What task are you looking for?');
     const matches = (item) => {
-      const hay = VC.normalize(`${item.title || ''} ${item.project || ''}`);
+      const hay = VC.normalize(
+        `${item.title || ''} ${item.project || ''} ${item.why || ''} ${item.context || ''}`,
+      );
       return words.every((word) => hay.includes(word));
     };
 
@@ -204,6 +234,7 @@
       refs,
       onBoard: cards.length,
       untracked: others.length,
+      cards: cardDetails(shownCards),
     });
   }
 
@@ -223,7 +254,9 @@
     if (needle) {
       const words = needle.split(' ').filter(Boolean);
       const allMatches = board.tasks().filter((task) => {
-        const hay = VC.normalize(`${task.title || ''} ${task.project || ''}`);
+        const hay = VC.normalize(
+          `${task.title || ''} ${task.project || ''} ${task.why || ''} ${task.context || ''}`,
+        );
         return words.every((word) => hay.includes(word));
       });
       const matches = allowOrphan
@@ -294,6 +327,11 @@
     const ref = env.refs.add('t', target.id);
     if (ref) refs[ref] = target.id;
 
+    const details = {};
+    if (args.note !== undefined) details.note = VC.collapse(args.note).slice(0, 120);
+    if (args.why !== undefined) details.why = VC.collapse(args.why).slice(0, 400);
+    if (args.context !== undefined) details.context = VC.collapse(args.context).slice(0, 600);
+
     try {
       if (status === 'remove') {
         if (!target.task) return VC.ok(`${title} is not on the board.`);
@@ -302,7 +340,7 @@
       }
 
       if (!target.task) {
-        await board.add(target.id, { status });
+        await board.add(target.id, { status, ...details });
         const added = board.byId(target.id);
         const actual = added ? added.status : status;
         return VC.ok(`Added ${title} to the board as ${STATUS_WORD[actual]}.`, {
@@ -315,10 +353,8 @@
       const busy = target.task.busy;
       const pending = target.task.pending;
       const result =
-        args.note !== undefined
-          ? await board.setStatus(target.id, status, {
-              note: VC.collapse(args.note).slice(0, 120),
-            })
+        Object.keys(details).length > 0
+          ? await board.setStatus(target.id, status, details)
           : await board.setStatus(target.id, status);
       const updated = board.byId(target.id) || target.task;
       const actual = (result && result.task && result.task.status) || updated.status || status;

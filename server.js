@@ -53,7 +53,7 @@ const BOARD_FILE =
     'board.json',
   );
 const BOARD_LIMIT = 200;
-const BOARD_BODY_LIMIT = 4 * 1024;
+const BOARD_BODY_LIMIT = 16 * 1024;
 const BOARD_STATUSES = new Set(['todo', 'doing', 'done']);
 const BOARD_SOURCES = new Set(['voice', 'web', 'auto']);
 const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -424,6 +424,9 @@ function normalizeBoardTask(task) {
   return {
     status: BOARD_STATUSES.has(task.status) ? task.status : 'todo',
     note: cleanText(task.note, 120),
+    why: cleanText(task.why, 400),
+    context: cleanText(task.context, 600),
+    request: cleanText(task.request, 500),
     pending: cleanText(task.pending, 500),
     title: cleanText(task.title, 120),
     project: cleanText(task.project, 160),
@@ -610,6 +613,9 @@ async function boardSnapshot() {
       id,
       status: task.status,
       note: task.note,
+      why: task.why,
+      context: task.context,
+      request: task.request,
       pending: task.pending,
       title: (row && typeof row.title === 'string' && row.title) || task.title || 'Untitled',
       project: sessionProject(row) || task.project,
@@ -759,6 +765,9 @@ async function handleBoard(req, res, id) {
           ? 'doing'
           : 'todo',
       note: body.note,
+      why: body.why,
+      context: body.context,
+      request: body.request,
       title: row && row.title,
       project: sessionProject(row),
       createdAt: now,
@@ -791,6 +800,9 @@ async function handleBoard(req, res, id) {
     const auto = body.source === 'auto';
     if (body.status !== undefined) task.status = body.status;
     if (body.note !== undefined) task.note = cleanText(body.note, 120);
+    if (body.why !== undefined) task.why = cleanText(body.why, 400);
+    if (body.context !== undefined) task.context = cleanText(body.context, 600);
+    if (body.request !== undefined) task.request = cleanText(body.request, 500);
     if (body.pending !== undefined) task.pending = cleanText(body.pending, 500);
     if (body.title !== undefined && !task.title) task.title = cleanText(body.title, 120);
     task.movedBy = BOARD_SOURCES.has(body.source) ? body.source : 'voice';
