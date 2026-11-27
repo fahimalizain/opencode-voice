@@ -221,7 +221,7 @@ function createVoiceCall(options) {
       type: 'session.update',
       session: {
         instructions: buildInstructions(),
-        voice: 'eve',
+        voice: 'rex',
         turn_detection: { type: 'server_vad' },
         tools: runtime ? runtime.definitions() : [],
         audio: {

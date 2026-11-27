@@ -456,7 +456,7 @@ async function sessionTest() {
   assert.match(update.session.instructions, /Grok Voice/);
   assert.match(update.session.instructions, /Auth refactor/);
   assert.match(update.session.instructions, /Board: in progress/);
-  assert.equal(update.session.voice, 'eve');
+  assert.equal(update.session.voice, 'rex');
   assert.equal(update.session.audio.input.format.rate, 24_000);
   assert.equal(update.session.tools[0].name, 'fake_tool');
   assert.match(update.session.instructions, /Board reasoning:/);
