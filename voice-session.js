@@ -715,7 +715,8 @@ function createVoiceCall(options) {
       if (preferredFocus) setFocusFromClient(preferredFocus);
       await runtime.init();
       if (state.closed) return;
-      if (preferredFocus) setFocusFromClient(preferredFocus);
+      const settledFocus = state.focusId || preferredFocus;
+      if (settledFocus) setFocusFromClient(settledFocus);
 
       const transport = await mintSession();
       if (state.closed) return;

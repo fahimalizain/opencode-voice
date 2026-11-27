@@ -512,6 +512,43 @@ async function sessionTest() {
   assert.equal(session.hub.active, null);
 }
 
+async function focusDuringInitTest() {
+  const runtime = fakeRuntime();
+  let releaseInit = null;
+  let markStarted = null;
+  const started = new Promise((resolve) => {
+    markStarted = resolve;
+  });
+
+  runtime.init = () =>
+    new Promise((resolve) => {
+      releaseInit = () => {
+        runtime.inited = true;
+        resolve();
+      };
+      markStarted();
+    });
+
+  const session = makeSession(runtime);
+  session.start();
+  await started;
+  session.client.emit(
+    'message',
+    Buffer.from(JSON.stringify({ type: 'focus', sessionId: 'ses_b' })),
+    false,
+  );
+  releaseInit();
+
+  await waitFor(() => session.provider(), 'focus-during-init provider');
+  session.provider().open();
+  session.provider().message({ type: 'session.updated' });
+  await waitFor(() => session.client.messages('ready').length === 1, 'focus-during-init ready');
+  assert.equal(runtime.focus, 'ses_b', 'focus set during init must not be reverted');
+
+  session.client.emit('message', Buffer.from(JSON.stringify({ type: 'stop' })), false);
+  assert.equal(session.hub.active, null);
+}
+
 async function noticeTest() {
   const runtime = fakeRuntime([
     {
@@ -809,6 +846,7 @@ function promptsTest() {
 await rawWebSocketTest();
 await browserWebSocketTest();
 await sessionTest();
+await focusDuringInitTest();
 await noticeTest();
 await takeoverTest();
 await endCallTest();
@@ -820,6 +858,6 @@ promptsTest();
 console.log('voice smoke ok');
 console.log('  websocket handshake, fragmentation, ping/pong, close codes');
 console.log('  session.update, binary audio, barge-in, tool loop, transcripts, notices');
-console.log('  single-session takeover, cleanup, end_call');
+console.log('  focus during init, single-session takeover, cleanup, end_call');
 console.log('  server tool runtime loopback + integrated Grok tool loop');
 console.log('  EventSource shim, shared prompts');
