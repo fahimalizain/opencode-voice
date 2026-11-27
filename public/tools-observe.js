@@ -1125,6 +1125,26 @@
       .join('\n\n');
   }
 
+  function resumeOffset(text, offset) {
+    let next = offset;
+    if (next <= 0 || next >= text.length) return next;
+    if (!/\s/.test(text[next])) {
+      while (next > 0 && !/\s/.test(text[next - 1])) next -= 1;
+      return next;
+    }
+    while (next < text.length && /\s/.test(text[next])) next += 1;
+    return next;
+  }
+
+  function continuationOffset(previous, text) {
+    if (text.startsWith(previous)) return resumeOffset(text, previous.length);
+    const anchor = previous.slice(-300);
+    if (!anchor) return -1;
+    const index = text.lastIndexOf(anchor);
+    if (index < 0) return -1;
+    return resumeOffset(text, index + anchor.length);
+  }
+
   function chunkSlice(text, offset) {
     let end = Math.min(text.length, offset + CHUNK);
     if (end < text.length) {
@@ -1405,12 +1425,23 @@
       } catch {
         loaded = null;
       }
-      if (!loaded || !loaded.text || loaded.text === state.text) {
+      if (!loaded || !loaded.text) {
+        if (state.kind === 'reply' && working) {
+          return okWith("There's no new reply yet; it's still working.", refs, {
+            session: sessionView(row, ref, working, now, currentOf(env)),
+            kind: state.kind,
+            detail: 'more',
+            remaining: 0,
+          });
+        }
         return finishedRead(env, row, refs, ref, now, working, state, loaded && loaded.extra);
       }
-      if (loaded.text.startsWith(state.text)) {
-        let next = state.text.length;
-        while (next < loaded.text.length && /\s/.test(loaded.text[next])) next += 1;
+      if (loaded.text === state.text) {
+        return finishedRead(env, row, refs, ref, now, working, state, loaded.extra);
+      }
+
+      const next = continuationOffset(state.text, loaded.text);
+      if (next >= 0) {
         if (next >= loaded.text.length) {
           return finishedRead(env, row, refs, ref, now, working, state, loaded.extra);
         }

@@ -264,6 +264,13 @@ const transcriptBrief = await VoiceToolsObserve.run(
 assert.match(transcriptBrief.say, /You said: Latest question/);
 assert.match(transcriptBrief.say, /It said: Newest answer/);
 
+const transcriptFromStart = await VoiceToolsObserve.run(
+  'read_transcript',
+  { detail: 'more' },
+  transcriptEnv,
+);
+assert.match(transcriptFromStart.say, /From the start/);
+
 const longText = `Start. ${'word '.repeat(900)}THE-END`;
 const longSessions = [
   { id: 'ses_long', title: 'Long transcript', directory: '/p/long', updated: 1, busy: false, outcome: '' },
@@ -467,6 +474,118 @@ const toolOnly = await VoiceToolsObserve.run(
   emptyEnv,
 );
 assert.match(toolOnly.say, /no conversation text yet/);
+
+function readEnv(id, title, readPage, nowFn) {
+  const sessions = [
+    { id, title, directory: '/p/test', updated: 1, busy: false, outcome: '' },
+  ];
+  const env = {
+    get: async (path) => {
+      if (path === '/api/session/active') return { data: [] };
+      if (!path.startsWith(`/api/session/${id}/message`)) {
+        throw new Error(`unexpected path ${path}`);
+      }
+      return readPage(path);
+    },
+    refs: new VoiceCore.Refs(),
+    sessions: () => sessions,
+    currentId: () => id,
+    focusId: () => id,
+    setFocus: () => {},
+    now: nowFn,
+  };
+  env.resolver = VoiceCore.createResolver({
+    sessions: env.sessions,
+    focusId: env.focusId,
+    refs: env.refs,
+  });
+  return env;
+}
+
+let restartPage = [
+  { id: 'msg_r2', type: 'assistant', content: [{ type: 'text', text: 'Original answer.' }] },
+  { id: 'msg_r1', type: 'user', text: 'Original question.' },
+];
+const restartEnv = readEnv(
+  'ses_restart',
+  'Restart transcript',
+  () => ({ data: restartPage, cursor: {} }),
+  () => 6_000_000,
+);
+const restartFirst = await VoiceToolsObserve.run(
+  'read_transcript',
+  { session: 'restart transcript', detail: 'full' },
+  restartEnv,
+);
+assert.match(restartFirst.text, /Original question/);
+restartPage = [
+  { id: 'msg_r4', type: 'assistant', content: [{ type: 'text', text: 'Replacement answer.' }] },
+  { id: 'msg_r3', type: 'user', text: 'Replacement question.' },
+];
+const restarted = await VoiceToolsObserve.run('read_transcript', { detail: 'more' }, restartEnv);
+assert.match(restarted.say, /started again/);
+assert.match(restarted.text, /Replacement question/);
+assert.equal(restarted.remaining, 0);
+
+const anchorAnswer = `A${'a'.repeat(24_999)}`;
+const anchorQuestion = `U${'u'.repeat(19_999)}`;
+const anchorTail = `${'V '.repeat(9_000)}END-OF-V.`;
+const anchorNew = `X${'x'.repeat(19_999)}`;
+let anchorPage = [
+  { id: 'msg_an3', type: 'user', text: anchorTail },
+  { id: 'msg_an2', type: 'assistant', content: [{ type: 'text', text: anchorAnswer }] },
+  { id: 'msg_an1', type: 'user', text: anchorQuestion },
+];
+const anchorEnv = readEnv(
+  'ses_anchor',
+  'Anchor transcript',
+  () => ({ data: anchorPage, cursor: {} }),
+  () => 7_000_000,
+);
+const anchorFirst = await VoiceToolsObserve.run(
+  'read_transcript',
+  { session: 'anchor transcript', detail: 'full' },
+  anchorEnv,
+);
+assert.ok(anchorFirst.remaining > 0);
+let anchorLast = anchorFirst;
+for (let index = 0; index < 30 && anchorLast.remaining > 0; index += 1) {
+  anchorLast = await VoiceToolsObserve.run('read_transcript', { detail: 'more' }, anchorEnv);
+}
+assert.equal(anchorLast.remaining, 0, 'anchor transcript should be fully read first');
+anchorPage = [
+  { id: 'msg_an4', type: 'assistant', content: [{ type: 'text', text: anchorNew }] },
+  { id: 'msg_an3', type: 'user', text: anchorTail },
+  { id: 'msg_an2', type: 'assistant', content: [{ type: 'text', text: anchorAnswer }] },
+  { id: 'msg_an1', type: 'user', text: anchorQuestion },
+];
+const anchorMore = await VoiceToolsObserve.run('read_transcript', { detail: 'more' }, anchorEnv);
+assert.match(anchorMore.text, /^Assistant: X/);
+assert.ok(anchorMore.remaining > 0);
+assert.ok(!/started again/.test(anchorMore.say), 'tail anchor should continue without restarting');
+
+let partialText = 'The answer is wor';
+const partialEnv = readEnv(
+  'ses_partial',
+  'Partial transcript',
+  () => ({
+    data: [
+      { id: 'msg_pt2', type: 'assistant', content: [{ type: 'text', text: partialText }] },
+      { id: 'msg_pt1', type: 'user', text: 'Ask me.' },
+    ],
+    cursor: {},
+  }),
+  () => 8_000_000,
+);
+await VoiceToolsObserve.run(
+  'read_transcript',
+  { session: 'partial transcript', detail: 'full' },
+  partialEnv,
+);
+partialText = 'The answer is world.';
+const partialMore = await VoiceToolsObserve.run('read_transcript', { detail: 'more' }, partialEnv);
+assert.equal(partialMore.text, 'world.');
+assert.equal(partialMore.remaining, 0);
 
 const replyFull = await VoiceToolsObserve.run(
   'read_reply',
