@@ -23,6 +23,7 @@ const READ_ONLY_TOOLS = new Set([
   'status',
   'board',
   'read_reply',
+  'read_transcript',
   'summarize_changes',
   'ask_session',
   'list_options',

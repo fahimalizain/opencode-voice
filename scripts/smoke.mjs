@@ -19,6 +19,7 @@ const REQUIRED_CORE = [
   'new_session',
   'send_message',
   'read_reply',
+  'read_transcript',
   'interrupt',
   'answer_permission',
   'answer_form',
@@ -139,6 +140,201 @@ assert.equal(resolver.resolve(token).session?.id, 'ses_test', 'ref token should 
 
 const missing = resolver.resolve('quantum basket weaving');
 assert.ok(!missing.session, 'unknown text must not resolve');
+
+const transcriptSessions = [
+  {
+    id: 'ses_transcript',
+    title: 'Transcript demo',
+    directory: '/p/demo',
+    updated: 10,
+    busy: false,
+    outcome: '',
+  },
+];
+const transcriptPageOne = [
+  { id: 'msg_t9', type: 'assistant', time: { created: 9 }, content: [{ type: 'text', text: 'Newest answer.' }] },
+  { id: 'msg_t8', type: 'user', time: { created: 8 }, text: 'Latest question.' },
+  { id: 'msg_t7', type: 'synthetic', time: { created: 7 }, text: 'INTERNAL AGENTS DUMP' },
+  { id: 'msg_t6', type: 'system', time: { created: 6 }, text: 'INTERNAL SYSTEM DUMP' },
+  {
+    id: 'msg_t5',
+    type: 'assistant',
+    time: { created: 5 },
+    content: [
+      { type: 'reasoning', text: 'SECRET REASONING' },
+      { type: 'tool', name: 'bash', state: { status: 'completed', input: { command: 'cat .env' } } },
+    ],
+  },
+  { id: 'msg_t4', type: 'assistant', time: { created: 4 }, content: [{ type: 'text', text: 'Middle answer.' }] },
+  { id: 'msg_t3', type: 'user', time: { created: 3 }, text: 'Middle question.' },
+  { id: 'msg_t2', type: 'assistant', time: { created: 2 }, content: [{ type: 'text', text: 'First answer.' }] },
+  { id: 'msg_t1', type: 'user', time: { created: 1 }, text: 'First question.' },
+];
+const transcriptPageTwo = [
+  { id: 'msg_t0b', type: 'assistant', time: { created: 0 }, content: [{ type: 'text', text: 'Oldest answer.' }] },
+  { id: 'msg_t0a', type: 'user', time: { created: 0 }, text: 'Oldest question.' },
+];
+const transcriptRequests = [];
+const transcriptEnv = {
+  get: async (path) => {
+    transcriptRequests.push(path);
+    if (path === '/api/session/active') return { data: [] };
+    if (!path.startsWith('/api/session/ses_transcript/message')) {
+      throw new Error(`unexpected path ${path}`);
+    }
+    if (path.includes('cursor=')) return { data: transcriptPageTwo, cursor: {} };
+    if (path.includes('limit=1&')) return { data: [transcriptPageOne[0]], cursor: {} };
+    return { data: transcriptPageOne, cursor: { next: 'cursor-two' } };
+  },
+  refs: new VoiceCore.Refs(),
+  sessions: () => transcriptSessions,
+  currentId: () => 'ses_transcript',
+  focusId: () => 'ses_transcript',
+  setFocus: () => {},
+  now: () => 1_000_000,
+};
+transcriptEnv.resolver = VoiceCore.createResolver({
+  sessions: transcriptEnv.sessions,
+  focusId: transcriptEnv.focusId,
+  refs: transcriptEnv.refs,
+});
+
+const transcript = await VoiceToolsObserve.run(
+  'read_transcript',
+  { session: 'transcript demo', detail: 'full' },
+  transcriptEnv,
+);
+assert.ok(transcript.ok, 'read_transcript should succeed');
+assert.equal(transcript.kind, 'transcript');
+assert.equal(transcript.detail, 'full');
+assert.equal(transcript.remaining, 0);
+assert.equal(transcript.counts.turns, 8);
+assert.equal(transcript.counts.truncated, false);
+assert.ok(
+  transcript.text.indexOf('You: Oldest question.') <
+    transcript.text.indexOf('Assistant: Oldest answer.') &&
+    transcript.text.indexOf('Assistant: Oldest answer.') <
+      transcript.text.indexOf('You: First question.') &&
+    transcript.text.indexOf('Assistant: First answer.') <
+      transcript.text.indexOf('Assistant: Middle answer.') &&
+    transcript.text.indexOf('Assistant: Middle answer.') <
+      transcript.text.indexOf('You: Latest question.') &&
+    transcript.text.indexOf('You: Latest question.') <
+      transcript.text.indexOf('Assistant: Newest answer.'),
+  'transcript must be chronological',
+);
+assert.ok(!/INTERNAL|SECRET|cat \.env/.test(transcript.text), 'transcript leaked system or tool text');
+assert.ok(
+  transcriptRequests.some((path) => path.includes('cursor=cursor-two')),
+  'transcript should follow the cursor',
+);
+assert.ok(
+  transcriptRequests
+    .filter((path) => path.includes('/message'))
+    .every((path) => !(path.includes('cursor=') && path.includes('order='))),
+  'cursor must not be combined with order',
+);
+
+const transcriptBrief = await VoiceToolsObserve.run(
+  'read_transcript',
+  { session: 'transcript demo', detail: 'brief' },
+  transcriptEnv,
+);
+assert.match(transcriptBrief.say, /You said: Latest question/);
+assert.match(transcriptBrief.say, /It said: Newest answer/);
+
+const longText = `Start. ${'word '.repeat(900)}THE-END`;
+const longSessions = [
+  { id: 'ses_long', title: 'Long transcript', directory: '/p/long', updated: 1, busy: false, outcome: '' },
+];
+const longPage = [
+  { id: 'msg_l2', type: 'assistant', time: { created: 2 }, content: [{ type: 'text', text: longText }] },
+  { id: 'msg_l1', type: 'user', time: { created: 1 }, text: 'Read this back.' },
+];
+const longEnv = {
+  get: async (path) => {
+    if (path === '/api/session/active') return { data: [] };
+    if (path.startsWith('/api/session/ses_long/message')) return { data: longPage, cursor: {} };
+    throw new Error(`unexpected path ${path}`);
+  },
+  refs: new VoiceCore.Refs(),
+  sessions: () => longSessions,
+  currentId: () => 'ses_long',
+  focusId: () => 'ses_long',
+  setFocus: () => {},
+  now: () => 2_000_000,
+};
+longEnv.resolver = VoiceCore.createResolver({
+  sessions: longEnv.sessions,
+  focusId: longEnv.focusId,
+  refs: longEnv.refs,
+});
+
+const longFirst = await VoiceToolsObserve.run(
+  'read_transcript',
+  { session: 'long transcript', detail: 'full' },
+  longEnv,
+);
+assert.ok(longFirst.ok && longFirst.remaining > 0, 'long transcript should chunk');
+assert.ok(longFirst.text.length <= 3_000, 'transcript chunk exceeded its budget');
+const longSecond = await VoiceToolsObserve.run('read_transcript', { detail: 'more' }, longEnv);
+assert.equal(longSecond.kind, 'transcript');
+assert.equal(longSecond.remaining, 0);
+assert.match(longSecond.text, /THE-END/, 'more should continue the transcript chunk');
+assert.ok(!longFirst.text.includes('THE-END'), 'first chunk should not include the end');
+
+const hugeSessions = [
+  { id: 'ses_huge', title: 'Huge transcript', directory: '/p/huge', updated: 1, busy: false, outcome: '' },
+];
+const hugePage = [
+  {
+    id: 'msg_h2',
+    type: 'assistant',
+    time: { created: 2 },
+    content: [{ type: 'text', text: `A${'a'.repeat(40_000)}` }],
+  },
+  { id: 'msg_h1', type: 'user', time: { created: 1 }, text: `U${'u'.repeat(30_000)}` },
+];
+const hugeEnv = {
+  get: async (path) => {
+    if (path === '/api/session/active') return { data: [] };
+    if (path.startsWith('/api/session/ses_huge/message')) return { data: hugePage, cursor: {} };
+    throw new Error(`unexpected path ${path}`);
+  },
+  refs: new VoiceCore.Refs(),
+  sessions: () => hugeSessions,
+  currentId: () => 'ses_huge',
+  focusId: () => 'ses_huge',
+  setFocus: () => {},
+  now: () => 3_000_000,
+};
+hugeEnv.resolver = VoiceCore.createResolver({
+  sessions: hugeEnv.sessions,
+  focusId: hugeEnv.focusId,
+  refs: hugeEnv.refs,
+});
+
+const huge = await VoiceToolsObserve.run(
+  'read_transcript',
+  { session: 'huge transcript', detail: 'full' },
+  hugeEnv,
+);
+assert.ok(huge.ok, 'truncated transcript should still read');
+assert.equal(huge.counts.truncated, true);
+assert.equal(huge.counts.omittedTurns, 1);
+assert.match(huge.say, /partway/);
+
+const replyFull = await VoiceToolsObserve.run(
+  'read_reply',
+  { session: 'transcript demo', detail: 'full' },
+  transcriptEnv,
+);
+assert.equal(replyFull.kind, 'reply');
+assert.match(replyFull.text, /Newest answer\./);
+assert.ok(
+  !replyFull.text.includes('Middle answer.'),
+  'read_reply must stop at the newest assistant turn',
+);
 
 const modelCalls = [];
 const boardAdds = [];

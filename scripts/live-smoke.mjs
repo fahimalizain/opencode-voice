@@ -83,6 +83,7 @@ await run(VoiceToolsObserve, 'find_sessions', { limit: 5 });
 await run(VoiceToolsObserve, 'status', {});
 await run(VoiceToolsObserve, 'status', { session: 'this' });
 await run(VoiceToolsObserve, 'read_reply', {});
+await run(VoiceToolsObserve, 'read_transcript', {});
 await run(VoiceToolsObserve, 'summarize_changes', {});
 await run(VoiceToolsObserve, 'list_options', { kind: 'agents' });
 await run(VoiceToolsObserve, 'list_options', { kind: 'models' });

@@ -36,6 +36,7 @@ OpenCode server. `/local/*` routes are handled by the proxy itself and are not f
 | `GET` | `/api/session/active` | Sessions whose agent is running now |
 | `GET` | `/api/session/{id}` | One session's metadata |
 | `GET` | `/api/session/{id}/message?limit=20&order=desc` | Session messages |
+| `GET` | `/api/session/{id}/message?limit=200&cursor=…` | Older or newer messages; cursor already holds the order |
 | `POST` | `/api/session/{id}/prompt` | Send `{ "text": "...", "delivery": "steer" \| "queue" }` |
 | `POST` | `/api/session/{id}/interrupt` | Interrupt the active turn |
 | `GET` | `/api/permission/request` | Pending permission requests |
@@ -302,6 +303,7 @@ One confident winner becomes the focus. Two to four close matches return
 | `move_task` | `session?`, `status: todo\|doing\|done\|remove`, `note?`, `why?`, `context?` | `PATCH/DELETE /local/board/{id}` |
 | `new_session` | `task?`, `why?`, `context?`, `project?`, `agent?`, `model?`, `title?`, `start?` | `POST /api/session`, `POST .../prompt`, `PUT /local/board/{id}` |
 | `read_reply` | `session?`, `detail?: brief\|full\|more` | `GET /api/session/{id}/message` |
+| `read_transcript` | `session?`, `detail?: brief\|full\|more` | `GET /api/session/{id}/message` (cursor pages) |
 | `send_message` | `session?`, `text`, `when?: now\|after_current\|hold`, `include_last_search?` | `POST /api/session/{id}/prompt` |
 | `interrupt` | `session?` | `POST /api/session/{id}/interrupt` |
 | `answer_permission` | `ref?`, `decision: approve_once\|reject`, `reason?`, `confirm?` | `GET /api/permission/request`, `POST .../permission/{requestID}/reply` |

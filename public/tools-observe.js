@@ -7,8 +7,12 @@
   const CURSOR_TTL = 10 * 60_000;
   const WAIT_TTL = 10 * 60_000;
   const MAX_FETCH_SESSIONS = 30;
+  const TRANSCRIPT_PAGE = 200;
+  const TRANSCRIPT_MAX_PAGES = 8;
+  const TRANSCRIPT_MAX_MESSAGES = 1_000;
+  const TRANSCRIPT_MAX_CHARS = 60_000;
 
-  const replyCursors = new Map();
+  const readCursors = new Map();
   const waitMarks = new Map();
 
   const ACTION_PHRASES = new Map([
@@ -85,6 +89,30 @@
             type: 'string',
             enum: ['brief', 'full', 'more'],
             description: 'Brief is the newest two sentences. Full and more read a longer reply. Defaults to brief.',
+          },
+        },
+        required: [],
+        additionalProperties: false,
+      },
+    },
+    {
+      type: 'function',
+      name: 'read_transcript',
+      description:
+        'Read the conversation transcript of a session, both user and assistant turns, not just the newest reply. Brief reads the latest exchange, full reads the whole transcript from the start, and more continues. Skips reasoning, tool calls, code, and system text.',
+      tier: 'core',
+      parameters: {
+        type: 'object',
+        properties: {
+          session: {
+            type: 'string',
+            description: 'A session ref, title, or project. Omit for the focused session.',
+          },
+          detail: {
+            type: 'string',
+            enum: ['brief', 'full', 'more'],
+            description:
+              'Brief reads the latest exchange. Full reads the whole conversation in chunks. More continues the last read. Defaults to brief.',
           },
         },
         required: [],
@@ -1037,61 +1065,369 @@
       .join('\n');
   }
 
-  async function assistantTexts(env, id) {
+  async function newestReplyMessages(env, id) {
     const body = await env.get(
       `/api/session/${encodeURIComponent(id)}/message?limit=20&order=desc`,
     );
     const messages = listData(body);
-    const texts = [];
+    const rows = [];
     for (const message of messages) {
-      if (!message || message.type !== 'assistant') continue;
+      if (!message || typeof message !== 'object') continue;
+      if (message.type === 'user') break;
+      if (message.type !== 'assistant') continue;
       const text = messageProse(message);
-      if (text) texts.push(text);
+      if (!text) continue;
+      rows.push({
+        id: typeof message.id === 'string' ? message.id : '',
+        text,
+      });
     }
-    return texts;
+    return rows;
   }
 
-  function pruneCursors(now = Date.now()) {
-    for (const [id, state] of replyCursors.entries()) {
-      if (now - state.at > CURSOR_TTL) replyCursors.delete(id);
+  async function assistantTexts(env, id) {
+    return (await newestReplyMessages(env, id)).map((row) => row.text);
+  }
+
+  function pruneCursors(now = Date.now(), keepId = '') {
+    for (const [id, state] of readCursors.entries()) {
+      if (id === keepId) continue;
+      if (now - state.at > CURSOR_TTL) readCursors.delete(id);
     }
+  }
+
+  function cursorFor(id, now) {
+    const state = readCursors.get(id);
+    if (!state) return { state: null, expired: false };
+    if (now - state.at > CURSOR_TTL) {
+      readCursors.delete(id);
+      return { state: null, expired: true };
+    }
+    return { state, expired: false };
+  }
+
+  function rememberRead(id, kind, text, offset, now, lastMessageId, extra) {
+    readCursors.set(id, {
+      kind,
+      text,
+      offset,
+      at: now,
+      lastMessageId: lastMessageId || '',
+      extra: extra || {},
+    });
   }
 
   function fullReply(texts) {
     return texts
+      .slice()
+      .reverse()
       .map((text) => VC.stripCode(text))
       .filter(Boolean)
       .join('\n\n');
   }
 
-  function chunkReply(env, row, refs, ref, detail, text, offset, now, working) {
-    const title = sessionSpeech(row, 60);
-    const prefix = detail === 'more' && offset > 0 ? `${title} continues: ` : `${title} says: `;
+  function chunkSlice(text, offset) {
     let end = Math.min(text.length, offset + CHUNK);
     if (end < text.length) {
       const slice = text.slice(offset, end);
-      const stop = Math.max(
+      const turnStop = slice.lastIndexOf('\n\n');
+      const sentenceStop = Math.max(
         slice.lastIndexOf('. '),
         slice.lastIndexOf('! '),
         slice.lastIndexOf('? '),
       );
-      if (stop >= Math.floor(CHUNK * 0.5)) end = offset + stop + 1;
+      if (turnStop >= Math.floor(CHUNK * 0.4)) end = offset + turnStop + 2;
+      else if (sentenceStop >= Math.floor(CHUNK * 0.5)) end = offset + sentenceStop + 1;
     }
-    const chunk = text.slice(offset, end);
-    const next = end;
+    return text.slice(offset, end);
+  }
+
+  function chunkRead(env, row, refs, ref, kind, detail, text, offset, now, working, options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const title = sessionSpeech(row, 60);
+    const transcript = kind === 'transcript';
+    const first = !(detail === 'more' && offset > 0);
+    const prefix = transcript
+      ? `${title} transcript${first ? '' : ' continues'}: `
+      : `${title}${first ? ' says' : ' continues'}: `;
+    const chunk = chunkSlice(text, offset);
+    const next = offset + chunk.length;
     const remaining = Math.max(0, text.length - next);
-
-    replyCursors.set(row.id, { text, offset: next, at: Date.now() });
-
-    const suffix = remaining > 0 ? " There's more; say keep going." : " That's all.";
-    const budget = Math.max(90, 330 - prefix.length - suffix.length);
+    const lead = typeof opts.lead === 'string' && opts.lead ? `${opts.lead} ` : '';
+    const truncated = Boolean(opts.extra && opts.extra.truncated);
+    const suffix =
+      remaining > 0
+        ? " There's more; say keep going."
+        : transcript
+          ? truncated
+            ? " That's all I can read; the earlier part was too long."
+            : " That's the whole transcript."
+          : " That's all.";
+    const budget = Math.max(80, 330 - prefix.length - suffix.length - lead.length);
     const snippet = firstSentences(plainSpeech(chunk, CHUNK), 2, budget);
 
-    return okWith(`${prefix}${asSentence(snippet)}${suffix}`, refs, {
+    rememberRead(row.id, kind, text, next, now, opts.lastMessageId, opts.extra);
+
+    const payload = {
       session: sessionView(row, ref, working, now, currentOf(env)),
+      kind,
       detail,
       text: chunk,
       remaining,
+    };
+    if (opts.extra && Object.keys(opts.extra).length) payload.counts = opts.extra;
+    return okWith(`${lead}${prefix}${asSentence(snippet)}${suffix}`, refs, payload);
+  }
+
+  function transcriptTurn(message) {
+    if (!message || typeof message !== 'object') return null;
+    let role = '';
+    let text = '';
+    if (message.type === 'user') {
+      role = 'user';
+      text = typeof message.text === 'string' ? message.text : messageProse(message);
+    } else if (message.type === 'assistant') {
+      role = 'assistant';
+      text = messageProse(message);
+    } else {
+      return null;
+    }
+    const clean = VC.stripCode(text);
+    if (!clean) return null;
+    return { role, text: clean };
+  }
+
+  async function transcriptTurns(env, id) {
+    const newestFirst = [];
+    let cursor = '';
+    let scanned = 0;
+    let hasEarlier = false;
+    let lastMessageId = '';
+    const seen = new Set();
+
+    for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
+      const query = cursor
+        ? `?limit=${TRANSCRIPT_PAGE}&cursor=${encodeURIComponent(cursor)}`
+        : `?limit=${TRANSCRIPT_PAGE}&order=desc`;
+      const body = await env.get(`/api/session/${encodeURIComponent(id)}/message${query}`);
+      const batch = listData(body);
+      hasEarlier = false;
+      if (!batch.length) break;
+      if (!lastMessageId && batch[0] && typeof batch[0].id === 'string') {
+        lastMessageId = batch[0].id;
+      }
+      for (const message of batch) {
+        scanned += 1;
+        const turn = transcriptTurn(message);
+        if (turn) newestFirst.push(turn);
+      }
+      const next =
+        body && body.cursor && typeof body.cursor.next === 'string' ? body.cursor.next : '';
+      if (!next || seen.has(next)) break;
+      if (scanned >= TRANSCRIPT_MAX_MESSAGES) {
+        hasEarlier = true;
+        break;
+      }
+      seen.add(next);
+      cursor = next;
+      hasEarlier = true;
+    }
+
+    return { newestFirst, scanned, hasEarlier, lastMessageId };
+  }
+
+  function chronologicalTurns(newestFirst) {
+    const turns = [];
+    for (let index = newestFirst.length - 1; index >= 0; index -= 1) {
+      const turn = newestFirst[index];
+      const last = turns[turns.length - 1];
+      if (last && last.role === turn.role) {
+        last.text = VC.collapse(`${last.text} ${turn.text}`);
+        continue;
+      }
+      turns.push({ ...turn });
+    }
+    return turns;
+  }
+
+  function transcriptText(turns) {
+    return turns
+      .map((turn) => `${turn.role === 'user' ? 'You' : 'Assistant'}: ${turn.text}`)
+      .join('\n\n');
+  }
+
+  async function loadTranscript(env, id) {
+    const fetched = await transcriptTurns(env, id);
+    let turns = chronologicalTurns(fetched.newestFirst);
+    let total = turns.reduce((sum, turn) => sum + turn.text.length, 0);
+    let omittedTurns = 0;
+    while (turns.length > 1 && total > TRANSCRIPT_MAX_CHARS) {
+      total -= turns[0].text.length;
+      turns = turns.slice(1);
+      omittedTurns += 1;
+    }
+    return {
+      text: transcriptText(turns),
+      turns,
+      lastMessageId: fetched.lastMessageId,
+      extra: {
+        scanned: fetched.scanned,
+        turns: turns.length,
+        omittedTurns,
+        truncated: fetched.hasEarlier || omittedTurns > 0,
+      },
+    };
+  }
+
+  async function loadReply(env, id) {
+    const messages = await newestReplyMessages(env, id);
+    return {
+      text: fullReply(messages.map((message) => message.text)),
+      lastMessageId: messages.length ? messages[0].id : '',
+      extra: {},
+    };
+  }
+
+  async function newestMessageId(env, id) {
+    const body = await env.get(
+      `/api/session/${encodeURIComponent(id)}/message?limit=1&order=desc`,
+    );
+    const row = listData(body)[0];
+    return row && typeof row.id === 'string' ? row.id : '';
+  }
+
+  async function newestReplyId(env, id) {
+    const messages = await newestReplyMessages(env, id);
+    return messages.length ? messages[0].id : '';
+  }
+
+  function truncationLead(extra) {
+    return extra && extra.truncated
+      ? 'The earlier part was too long to load, so this starts partway through.'
+      : '';
+  }
+
+  function briefTranscript(entries, working) {
+    if (!entries.length) return '';
+    let start = -1;
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      if (entries[index].role === 'user') {
+        start = index;
+        break;
+      }
+    }
+    const recent = start >= 0 ? entries.slice(start) : entries.slice(-1);
+    const user = recent.find((entry) => entry.role === 'user');
+    const assistant = [...recent].reverse().find((entry) => entry.role === 'assistant');
+    const parts = [];
+    if (user) {
+      const said = firstSentences(plainSpeech(user.text, 600), 1, 130);
+      if (said) parts.push(`You said: ${asSentence(said)}`);
+    }
+    if (assistant) {
+      const said = firstSentences(plainSpeech(assistant.text, 900), 1, 150);
+      if (said) parts.push(`It said: ${asSentence(said)}`);
+    } else if (user && working) {
+      parts.push("There's no reply yet; it's still working.");
+    } else if (user) {
+      parts.push('There is no reply yet.');
+    }
+    return parts.join(' ') || 'The conversation has no readable text yet.';
+  }
+
+  async function loadAndChunk(env, row, refs, ref, kind, detail, now, working, options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    let loaded;
+    try {
+      loaded =
+        kind === 'transcript' ? await loadTranscript(env, row.id) : await loadReply(env, row.id);
+    } catch (error) {
+      return VC.fail(
+        errorSay(
+          error,
+          kind === 'transcript'
+            ? 'I could not read that transcript.'
+            : 'I could not read that reply.',
+        ),
+      );
+    }
+
+    if (!loaded.text) {
+      let empty;
+      if (kind === 'transcript') {
+        empty =
+          loaded.extra && loaded.extra.scanned
+            ? 'This session has no conversation text yet.'
+            : 'This session has no messages yet.';
+        if (working) empty += ' It is still working.';
+      } else {
+        empty = working ? 'No reply yet. It is still working.' : 'No reply yet.';
+      }
+      const payload = {
+        session: sessionView(row, ref, working, now, currentOf(env)),
+        kind,
+        detail,
+      };
+      if (loaded.extra && Object.keys(loaded.extra).length) payload.counts = loaded.extra;
+      return okWith(empty, refs, payload);
+    }
+
+    const lead = [opts.lead, truncationLead(loaded.extra)].filter(Boolean).join(' ');
+    return chunkRead(env, row, refs, ref, kind, detail, loaded.text, 0, now, working, {
+      lead,
+      lastMessageId: loaded.lastMessageId,
+      extra: loaded.extra,
+    });
+  }
+
+  async function moreRead(env, row, refs, ref, now, working, fallbackKind) {
+    pruneCursors(now, row.id);
+    const found = cursorFor(row.id, now);
+    const state = found.state;
+
+    if (state) {
+      const offset = Math.min(state.offset || 0, state.text.length);
+      if (offset < state.text.length) {
+        return chunkRead(env, row, refs, ref, state.kind, 'more', state.text, offset, now, working, {
+          lastMessageId: state.lastMessageId,
+          extra: state.extra,
+        });
+      }
+
+      let latest = state.lastMessageId;
+      try {
+        latest =
+          state.kind === 'transcript'
+            ? await newestMessageId(env, row.id)
+            : await newestReplyId(env, row.id);
+      } catch {
+        latest = state.lastMessageId;
+      }
+      if (latest && latest !== state.lastMessageId) {
+        readCursors.delete(row.id);
+        return loadAndChunk(env, row, refs, ref, state.kind, 'more', now, working, {
+          lead: 'There are newer messages, so I started again.',
+        });
+      }
+
+      const payload = {
+        session: sessionView(row, ref, working, now, currentOf(env)),
+        kind: state.kind,
+        detail: 'more',
+        remaining: 0,
+      };
+      if (state.extra && Object.keys(state.extra).length) payload.counts = state.extra;
+      const done =
+        state.kind === 'transcript'
+          ? state.extra && state.extra.truncated
+            ? "That's all I can read; the earlier part was too long."
+            : "That's the whole transcript."
+          : "That's all.";
+      return okWith(done, refs, payload);
+    }
+
+    return loadAndChunk(env, row, refs, ref, fallbackKind, 'more', now, working, {
+      lead: found.expired ? 'That earlier read expired, so I started again.' : '',
     });
   }
 
@@ -1112,54 +1448,110 @@
     const refs = {};
     const ref = registerSession(env, refs, row.id);
     const now = nowOf(env);
+    if (detail === 'more') pruneCursors(now, row.id);
+    else pruneCursors(now);
 
-    const [textsResult, activeResult] = await Promise.allSettled([
-      assistantTexts(env, row.id),
+    const [messagesResult, activeResult] = await Promise.allSettled([
+      detail === 'more' ? null : newestReplyMessages(env, row.id),
       activeIds(env),
     ]);
-    if (textsResult.status === 'rejected') {
-      return VC.fail(errorSay(textsResult.reason, 'I could not read that reply.'));
-    }
-
-    const texts = textsResult.value;
     const working =
       row.busy || (activeResult.status === 'fulfilled' && activeResult.value.has(row.id));
 
-    if (!texts.length) {
+    if (detail === 'more') return moreRead(env, row, refs, ref, now, working, 'reply');
+    if (messagesResult.status === 'rejected') {
+      return VC.fail(errorSay(messagesResult.reason, 'I could not read that reply.'));
+    }
+
+    const messages = messagesResult.value || [];
+    if (!messages.length) {
       return okWith(working ? 'No reply yet. It is still working.' : 'No reply yet.', refs, {
         session: sessionView(row, ref, working, now, currentOf(env)),
+        kind: 'reply',
         detail,
       });
     }
 
-    pruneCursors(now);
-    const text = fullReply(texts);
+    const text = fullReply(messages.map((message) => message.text));
+    const lastMessageId = messages[0].id;
 
     if (detail === 'brief') {
-      replyCursors.set(row.id, { text, offset: 0, at: Date.now() });
+      rememberRead(row.id, 'reply', text, 0, now, lastMessageId, {});
       const title = sessionSpeech(row, 60);
-      const snippet = firstSentences(plainSpeech(texts[0], 2_500), 2, 270);
+      const snippet = firstSentences(plainSpeech(messages[0].text, 2_500), 2, 270);
       return okWith(`${title} says: ${asSentence(snippet)}`, refs, {
         session: sessionView(row, ref, working, now, currentOf(env)),
+        kind: 'reply',
         detail: 'brief',
       });
     }
 
-    if (detail === 'more') {
-      const state = replyCursors.get(row.id);
-      if (!state) return chunkReply(env, row, refs, ref, 'more', text, 0, now, working);
-      const offset = Math.min(state.offset || 0, state.text.length);
-      if (offset >= state.text.length) {
-        return okWith("That's all.", refs, {
-          session: sessionView(row, ref, working, now, currentOf(env)),
-          detail: 'more',
-          remaining: 0,
-        });
-      }
-      return chunkReply(env, row, refs, ref, 'more', state.text, offset, now, working);
+    return chunkRead(env, row, refs, ref, 'reply', 'full', text, 0, now, working, {
+      lastMessageId,
+    });
+  }
+
+  async function readTranscript(args, env) {
+    const raw = typeof args.session === 'string' ? args.session.trim() : '';
+    const resolved = resolveTarget(env, raw, Boolean(raw));
+    if (resolved.failure) return resolved.failure;
+
+    const row = sessionRow(resolved.session) || {
+      id: resolved.session.id,
+      title: 'Untitled session',
+      directory: '',
+      project: '',
+      updated: 0,
+      busy: Boolean(resolved.session.busy),
+    };
+    const detail = ['brief', 'full', 'more'].includes(args.detail) ? args.detail : 'brief';
+    const refs = {};
+    const ref = registerSession(env, refs, row.id);
+    const now = nowOf(env);
+    if (detail === 'more') pruneCursors(now, row.id);
+    else pruneCursors(now);
+
+    const active = await activeIds(env).catch(() => null);
+    const working = row.busy || Boolean(active && active.has(row.id));
+
+    if (detail === 'more') return moreRead(env, row, refs, ref, now, working, 'transcript');
+
+    let loaded;
+    try {
+      loaded = await loadTranscript(env, row.id);
+    } catch (error) {
+      return VC.fail(errorSay(error, 'I could not read that transcript.'));
     }
 
-    return chunkReply(env, row, refs, ref, 'full', text, 0, now, working);
+    if (!loaded.turns.length) {
+      let empty = loaded.extra.scanned
+        ? 'This session has no conversation text yet.'
+        : 'This session has no messages yet.';
+      if (working) empty += ' It is still working.';
+      return okWith(empty, refs, {
+        session: sessionView(row, ref, working, now, currentOf(env)),
+        kind: 'transcript',
+        detail,
+        counts: loaded.extra,
+      });
+    }
+
+    if (detail === 'brief') {
+      rememberRead(row.id, 'transcript', loaded.text, 0, now, loaded.lastMessageId, loaded.extra);
+      const snippet = briefTranscript(loaded.turns, working);
+      return okWith(VC.sentenceTrim(snippet, 340), refs, {
+        session: sessionView(row, ref, working, now, currentOf(env)),
+        kind: 'transcript',
+        detail: 'brief',
+        counts: loaded.extra,
+      });
+    }
+
+    return chunkRead(env, row, refs, ref, 'transcript', 'full', loaded.text, 0, now, working, {
+      lead: truncationLead(loaded.extra),
+      lastMessageId: loaded.lastMessageId,
+      extra: loaded.extra,
+    });
   }
 
   function patchCounts(patch) {
@@ -1668,6 +2060,8 @@
           return await status(input, env);
         case 'read_reply':
           return await readReply(input, env);
+        case 'read_transcript':
+          return await readTranscript(input, env);
         case 'summarize_changes':
           return await summarizeChanges(input, env);
         case 'ask_session':

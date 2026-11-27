@@ -148,8 +148,8 @@ window.VoiceToolsX = {
 `run` must never throw for expected conditions; return `env`-free `VoiceCore.fail(...)`
 instead. `app.js` still catches unexpected throws and turns them into a failed result.
 
-- `tools-observe.js` — `status`, `read_reply`, `summarize_changes`,
-  `ask_session`, `list_options`, `wait_for`
+- `tools-observe.js` — `status`, `read_reply`, `read_transcript`,
+  `summarize_changes`, `ask_session`, `list_options`, `wait_for`
 - `tools-control.js` — `send_message`, `interrupt`, `new_session`, `run_command`,
   `rename_session`, `compact_session`, `set_agent_model`
 - `tools-action.js` — `answer_permission`, `answer_form`, `web_search`, `end_call`,

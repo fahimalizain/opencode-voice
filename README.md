@@ -25,10 +25,11 @@ local proxy that adds HTTP Basic auth server-side.
   needs), so a new voice session can understand a task without reading old transcripts.
 - Starts a Grok Voice call when the server has an xAI subscription credential, otherwise
   falls back to GPT-Live.
-- Gives the model 20 tools in two tiers. Both engines get the core set; the GPT-Live
+- Gives the model 21 tools in two tiers. Both engines get the core set; the GPT-Live
   delegator also gets the extended set.
-  - **Core:** `status`, `board`, `move_task`, `new_session`, `read_reply`, `send_message`,
-    `interrupt`, `answer_permission`, `answer_form`, `web_search`, `end_call`
+  - **Core:** `status`, `board`, `move_task`, `new_session`, `read_reply`,
+    `read_transcript`, `send_message`, `interrupt`, `answer_permission`, `answer_form`,
+    `web_search`, `end_call`
   - **Extended:** `run_command`, `list_options`, `summarize_changes`, `ask_session`,
     `wait_for`, `set_agent_model`, `rename_session`, `compact_session`, `set_announcements`
 - Moves a card from to do to in progress on the first message or command, and reopens a
@@ -59,7 +60,7 @@ keep the stored access token current. The OAuth token never leaves the server.
 | `public/voice-prompts.js` | Shared prompts and instruction builders (browser + server) |
 | `public/voice-core.js` | Speech helpers, ref table, session resolver |
 | `public/board.js` | Task board client: fetch, cache, digest, mutations |
-| `public/tools-observe.js` | Status, replies, diffs, options, waits |
+| `public/tools-observe.js` | Status, replies, transcripts, diffs, options, waits |
 | `public/tools-control.js` | Sending work, interrupts, session lifecycle |
 | `public/tools-action.js` | Approvals, forms, web search, call control |
 | `public/tools-board.js` | Board reads and explicit moves |
