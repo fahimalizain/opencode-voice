@@ -154,6 +154,7 @@
     boardTab: 'doing',
     openMenuId: null,
     editingId: null,
+    boardDirty: false,
     lastDigestSent: '',
     lastDigestAt: 0,
   };
@@ -695,6 +696,7 @@
 
   function renderBoard() {
     if (!els.boardColumns) return;
+    state.boardDirty = false;
     const tasks = state.board ? state.board.tasks() : [];
     const columns = [
       ['doing', 'In progress'],
@@ -2216,7 +2218,10 @@
       state.boardUnsub = state.board.subscribe(() => {
         hydrateBoardSessions();
         scheduleInstructionRefresh();
-        if (editorInUse()) return;
+        if (editorInUse()) {
+          state.boardDirty = true;
+          return;
+        }
         renderBoard();
       });
     }
@@ -2561,12 +2566,21 @@
     });
 
     els.boardColumns.addEventListener('focusout', (event) => {
-      if (!state.editingId) return;
+      if (!state.editingId || !state.boardDirty) return;
       const form = event.target.closest('[data-edit-form]');
       if (!form) return;
       const next = event.relatedTarget;
       if (next && form.contains(next)) return;
-      renderBoard();
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        document.removeEventListener('click', finish);
+        if (!state.boardDirty) return;
+        renderBoard();
+      };
+      document.addEventListener('click', finish);
+      window.setTimeout(finish, 300);
     });
 
     els.boardColumns.addEventListener('keydown', (event) => {
