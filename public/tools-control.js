@@ -465,6 +465,8 @@
       model.modelID,
       model.id,
       `${model.providerID} ${model.modelID || model.id}`,
+      // Choice labels disambiguate duplicate names as "Name (providerID)".
+      `${modelLabel(model)} ${model.providerID}`,
     ]);
 
     if (!ranked.length) {

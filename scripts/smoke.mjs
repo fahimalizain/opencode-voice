@@ -139,6 +139,69 @@ assert.equal(resolver.resolve(token).session?.id, 'ses_test', 'ref token should 
 const missing = resolver.resolve('quantum basket weaving');
 assert.ok(!missing.session, 'unknown text must not resolve');
 
+const modelCalls = [];
+const modelEnv = {
+  get: async (path) => {
+    if (path.startsWith('/api/model')) {
+      return {
+        data: [
+          { providerID: 'opencode', id: 'deepseek-v4.1-flash', modelID: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash 1017', enabled: true },
+          { providerID: 'opencode-go', id: 'deepseek-v4.1-flash', modelID: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash 1017', enabled: true },
+        ],
+      };
+    }
+    if (path.startsWith('/api/project')) return [];
+    if (path.startsWith('/api/agent')) return [];
+    return {};
+  },
+  post: async (path, body) => {
+    modelCalls.push([path, body]);
+    return path === '/api/session' ? { data: { id: 'ses_new', title: 'New session' } } : {};
+  },
+  refs: new VoiceCore.Refs(),
+  setFocus: () => {},
+  addSession: () => {},
+};
+
+const sessionCalls = () => modelCalls.filter(([path]) => path === '/api/session');
+
+for (const model of [
+  'DeepSeek V4.1 Flash 1017 (opencode-go)',
+  'DeepSeek V4.1 Flash 1017 opencode-go',
+]) {
+  const before = sessionCalls().length;
+  const created = await VoiceToolsControl.run(
+    'new_session',
+    { model, task: 'hello' },
+    modelEnv,
+  );
+  assert.ok(created.ok, `model label should resolve: ${model}`);
+  assert.equal(sessionCalls().length, before + 1, `${model} should create one session`);
+  const sent = sessionCalls().at(-1)[1].model;
+  assert.equal(sent.providerID, 'opencode-go');
+  assert.equal(sent.id, 'deepseek-v4.1-flash');
+}
+
+const sessionsBeforeAmbiguous = sessionCalls().length;
+const ambiguousModel = await VoiceToolsControl.run(
+  'new_session',
+  { model: 'DeepSeek V4.1 Flash 1017' },
+  modelEnv,
+);
+assert.equal(ambiguousModel.needs, 'choice', 'duplicate names should ask which provider');
+assert.equal(sessionCalls().length, sessionsBeforeAmbiguous, 'ambiguous model must not create a session');
+assert.ok(ambiguousModel.options.length >= 2, 'ambiguous model should offer both providers');
+
+const pickedProviders = [];
+for (const option of ambiguousModel.options) {
+  const before = sessionCalls().length;
+  const created = await VoiceToolsControl.run('new_session', { model: option }, modelEnv);
+  assert.ok(created.ok, `offered model option should resolve: ${option}`);
+  assert.equal(sessionCalls().length, before + 1, `${option} should create one session`);
+  pickedProviders.push(sessionCalls().at(-1)[1].model.providerID);
+}
+assert.equal(pickedProviders.sort().join(','), 'opencode,opencode-go');
+
 const long = VoiceCore.sentenceTrim('a '.repeat(400), 350);
 assert.ok(long.length <= 350, 'sentenceTrim exceeded its budget');
 
