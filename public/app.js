@@ -687,6 +687,12 @@
     }
   }
 
+  function editorInUse() {
+    if (!state.editingId || !els.boardColumns) return false;
+    const form = els.boardColumns.querySelector(`[data-edit-form="${state.editingId}"]`);
+    return Boolean(form && form.contains(document.activeElement));
+  }
+
   function renderBoard() {
     if (!els.boardColumns) return;
     const tasks = state.board ? state.board.tasks() : [];
@@ -2209,6 +2215,7 @@
       });
       state.boardUnsub = state.board.subscribe(() => {
         hydrateBoardSessions();
+        if (editorInUse()) return;
         renderBoard();
         scheduleInstructionRefresh();
       });

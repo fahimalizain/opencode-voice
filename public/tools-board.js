@@ -202,13 +202,11 @@
       const hay = VC.normalize(`${item.why || ''} ${item.context || ''}`);
       return words.every((word) => hay.includes(word));
     };
-    const matches = (items) => {
-      const direct = items.filter(primary);
-      return direct.length ? direct : items.filter(fallback);
-    };
 
-    const cards = matches(board.tasks().filter((task) => !task.orphaned));
+    const all = board.tasks().filter((task) => !task.orphaned);
+    let cards = all.filter(primary);
     const others = board.untracked().filter(primary);
+    if (!cards.length && !others.length) cards = all.filter(fallback);
     if (!cards.length && !others.length) return VC.fail(`Nothing matches "${query}".`);
     if (env.addSession) {
       for (const item of others) env.addSession(item);
